@@ -85,17 +85,18 @@ struct RootView: View {
     private var lib: LibraryStore { LibraryStore.shared }
 }
 
-/// Pantalla de acceso: cuenta oficial de DuoMusic con el usuario y la contraseña de la plataforma.
-/// No se escribe ningún servidor aquí: si la cuenta tiene varios, se eligen en Ajustes.
+/// Pantalla de acceso con dos pestañas: servidor propio por URL o cuenta de DuoMusic.
 struct LoginView: View {
     let onLogged: () -> Void
+    @State private var duomusic = false
+    @State private var server = UserDefaults.standard.string(forKey: "lastDirectServer") ?? API.apiOrigin
     @State private var user = ""
     @State private var pass = ""
     @State private var error: String?
     @State private var busy = false
     @State private var showServersLink = false
     @FocusState private var focus: Field?
-    enum Field { case user, pass }
+    enum Field { case server, user, pass }
 
     var body: some View {
         ScrollView {
@@ -108,8 +109,21 @@ struct LoginView: View {
                     Text("Duomusic").font(.system(size: 38, weight: .bold)).tracking(-0.6)
                     Text("Tu música, sin límites.").font(.title3).foregroundStyle(.secondary)
                 }
+                Picker("Acceso", selection: $duomusic) {
+                    Text("Servidor").tag(false)
+                    Text("DuoMusic").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .disabled(busy)
+                .onChange(of: duomusic) { _, _ in pass = ""; error = nil; showServersLink = false; focus = nil }
                 VStack(spacing: 10) {
-                    field { TextField("Usuario de DuoMusic", text: $user)
+                    if !duomusic {
+                        field { TextField("Servidor (https://…)", text: $server)
+                            .keyboardType(.URL).textContentType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .focused($focus, equals: .server).submitLabel(.next).onSubmit { focus = .user } }
+                            .onChange(of: server) { _, _ in pass = "" }
+                    }
+                    field { TextField(duomusic ? "Usuario de DuoMusic" : "Usuario", text: $user)
                         .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .focused($focus, equals: .user).submitLabel(.next).onSubmit { focus = .pass } }
                     field { SecureField("Contraseña", text: $pass)
@@ -125,12 +139,11 @@ struct LoginView: View {
                         .frame(maxWidth: .infinity).frame(height: 44)
                 }
                 .buttonStyle(.glassProminent).tint(.accentColor).controlSize(.large)
-                .disabled(busy || user.trimmingCharacters(in: .whitespaces).isEmpty || pass.isEmpty)
+                .disabled(busy || user.trimmingCharacters(in: .whitespaces).isEmpty || pass.isEmpty
+                          || (!duomusic && server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 if showServersLink, let url = URL(string: MusicDirectory.officialWeb + "/servers") {
                     Link("Gestionar mis servidores", destination: url).font(.subheadline.weight(.medium))
                 }
-                Text("Entra con tu cuenta de DuoMusic. Si tienes varios servidores, podrás cambiar entre ellos en Ajustes.")
-                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Spacer(minLength: 40)
             }
             .frame(maxWidth: 400).padding(.horizontal, 28).frame(maxWidth: .infinity)
@@ -146,8 +159,42 @@ struct LoginView: View {
     }
 
     private func submit() {
+        guard !busy, !user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !pass.isEmpty else { return }
+        if duomusic { platformLogin() } else { serverLogin() }
+    }
+
+    /// Servidor propio: URL HTTPS + usuario y contraseña locales de ese servidor.
+    private func serverLogin() {
+        guard let origin = API.normalizeOrigin(server) else { error = "Escribe la dirección HTTPS del servidor"; return }
+        busy = true; error = nil; showServersLink = false; focus = nil
+        Task {
+            defer { busy = false }
+            do {
+                let u = try await API.shared.login(username: user.trimmingCharacters(in: .whitespacesAndNewlines), password: pass, origin: origin)
+                DirectorySession.remove()
+                Settings.shared.signedIn(u)
+                onLogged()
+            } catch APIError.http(let code, _) where code == 401 || code == 400 {
+                error = "Usuario o contraseña incorrectos"
+            } catch APIError.http(let code, _) where code == 404 || code == 405 {
+                error = "Esa dirección no es un servidor de Duomusic"
+            } catch let e as DirectoryError {
+                error = e.localizedDescription
+            } catch let e as APIError {
+                error = e.localizedDescription
+            } catch is DecodingError {
+                error = "Esa dirección no es un servidor de Duomusic"
+            } catch is CancellationError {
+            } catch let e {
+                _ = e
+                error = "No se pudo conectar con el servidor"
+            }
+        }
+    }
+
+    /// Cuenta de DuoMusic: el servicio oficial de cuentas valida usuario y contraseña y abre uno de tus servidores.
+    private func platformLogin() {
         let username = user.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !busy, !username.isEmpty, !pass.isEmpty else { return }
         busy = true; error = nil; showServersLink = false; focus = nil
         Task {
             defer { busy = false }
