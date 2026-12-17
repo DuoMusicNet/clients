@@ -4,6 +4,14 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      apple_runner:
+        description: Apple build host
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+        default: macos-26-intel
   workflow_call:
 
 permissions:
@@ -34,9 +42,17 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0"
           ./gradlew --no-daemon --max-workers=3 testDebugUnitTest assembleDebug lintDebug
 
-  ios:
-    runs-on: macos-26
-    timeout-minutes: 35
+  # A single Mac keeps iOS, CarPlay and desktop checks in one reservation.
+  apple:
+    name: iOS, CarPlay and macOS
+    runs-on: ${{ inputs.apple_runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 50
+    env:
+      DUOMUSIC_NO_KEYCHAIN: "1"
+      DUOMUSIC_PRIVATE_PREVIEW: "1"
+      DUOMUSIC_DATA_DIR: ${{ github.workspace }}/.generated/test-data
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     defaults:
       run:
         working-directory: ios
@@ -59,12 +75,17 @@ jobs:
               -destination 'generic/platform=iOS Simulator' -configuration Debug \
               -derivedDataPath "$RUNNER_TEMP/$project" CODE_SIGNING_ALLOWED=NO build
           done
+      - name: Check macOS desktop and run isolated tests
+        working-directory: desktop
+        run: |
+          cargo check --locked --all-targets
+          cargo test --locked --lib
 
   desktop:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26, windows-2025]
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:

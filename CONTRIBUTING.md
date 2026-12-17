@@ -12,6 +12,8 @@ Cada aplicación se puede compilar de forma independiente. Para probar el inicio
 
 Las pruebas del sitio usan un servidor HTTP temporal en `127.0.0.1:4180`. Cierra cualquier vista previa que hayas iniciado tú mismo en ese puerto. Los ensayos de Cast y de historial incluidos en la integración continua usan respuestas simuladas.
 
+Las verificaciones de iOS, CarPlay y macOS comparten una máquina en GitHub Actions. El flujo manual permite elegir un Mac con Apple Silicon o Intel. Ambas opciones utilizan la misma configuración de pruebas y compilación sin firma de distribución.
+
 ## Proponer cambios
 
 1. Indica el cliente, el sistema operativo y la función que quieres modificar.
