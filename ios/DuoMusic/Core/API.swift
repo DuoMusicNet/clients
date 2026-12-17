@@ -749,8 +749,8 @@ final class API: @unchecked Sendable {
             try Task.checkCancellation()
             guard lock.withLock({ generation == start }), profile == current else { throw CancellationError() }
             let items = songs[offset..<min(offset+batch, songs.count)]
-            let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(items))
-            let reply: CommunityMatches = try await send("POST","/catalog/resolve",["tracks":payload,"modules":modules])
+            let payload = try CommunityResolveBatch(items, modules: modules).json()
+            let reply: CommunityMatches = try await send("POST", "/catalog/resolve", payload)
             guard lock.withLock({ generation == start }), profile == current else { throw CancellationError() }
             result += try reply.ordered(count: items.count, access: current.access)
         }

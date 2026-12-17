@@ -19,6 +19,23 @@ struct CommunitySong: Codable, Hashable {
         releaseId=track.releaseId; artistMbid=track.artistMbid; genre=track.genre; year=track.year
     }
 }
+
+/// Only portable song metadata may leave the current music node.
+/// Materialize each slice independently so later batches start at index zero.
+struct CommunityResolveBatch: Encodable {
+    let tracks: [CommunitySong]
+    let modules: Bool
+
+    init(_ songs: ArraySlice<CommunitySong>, modules: Bool) {
+        self.tracks = Array(songs)
+        self.modules = modules
+    }
+
+    func json() throws -> Any {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(self))
+    }
+}
+
 struct CommunityMatches: Decodable {
     struct Choice: Decodable { let track: Track; let score: Int }
     struct Row: Decodable { let index: Int; let state: String; let choices: [Choice] }
