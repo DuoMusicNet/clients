@@ -332,10 +332,12 @@ struct NowPlayingView: View {
                 mode = mode == .lyrics ? .cover : .lyrics
             }
             Spacer()
-            barButton("sparkles", on: player.luaSelection != nil, label: "DJ Lua") {
-                Router.shared.luaSeed = Router.LuaSeed(track: nil)
+            if API.shared.profile.personalization || API.shared.profile.djLua == true {
+                barButton("sparkles", on: player.luaSelection != nil, label: "DJ Lua") {
+                    Router.shared.luaSeed = Router.LuaSeed(track: nil)
+                }
+                Spacer()
             }
-            Spacer()
             RoutePicker().frame(width: 44, height: 44)
                 .background(.white.opacity(0.12), in: Circle())
                 .accessibilityLabel("Salida de audio")

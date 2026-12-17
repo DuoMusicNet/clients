@@ -16,6 +16,8 @@ enum Route: Hashable {
     case seeAll(ShelfPayload)
     case topSongs(String, [Track])
     case artistSongs(id: String, name: String, top: [Track])
+    /// Selección local de DJ Lua en el servidor nuevo (sugerencias del modelo resueltas en el catálogo).
+    case luaMix(LuaMix)
 }
 enum AppTab: Hashable { case home, new, library, search }
 

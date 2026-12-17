@@ -21,6 +21,8 @@ private struct SavedPlayback: Codable {
     var djBatch: Int? = nil
     /// Página de origen (playlist, álbum, artista…) para que el título del reproductor la abra tras reabrir la app.
     var contextRoute: String? = nil
+    /// Selección local de DJ Lua (servidor nuevo): el cliente guarda el texto y las pistas para reabrir su página.
+    var luaMix: LuaMix? = nil
 }
 
 /// Reproductor: cola propia (con aleatorio y repetición) sobre `AVQueuePlayer`, que precarga la pista siguiente.
@@ -241,7 +243,7 @@ final class PlayerModel {
         let s = SavedPlayback(queue: used.map { queue[$0] }, order: entries.map { remap[$0]! }, pos: pos - lo,
                               position: restoredAt ?? position, shuffle: shuffle, repeatMode: repeatMode, context: context,
                               radioId: radioId, radioBatch: radioBatch, djId: djId, djBatch: djBatch,
-                              contextRoute: Self.routeKey(contextRoute))
+                              contextRoute: Self.routeKey(contextRoute), luaMix: luaMix)
         let write = { if let d = try? JSONEncoder().encode(s) { UserDefaults.standard.set(d, forKey: key) } }
         if sync { Self.saveQueue.sync(execute: write) } else { Self.saveQueue.async(execute: write) }
     }
@@ -308,6 +310,13 @@ final class PlayerModel {
         radioId = s.radioId; radioBatch = s.radioBatch ?? 0
         djId = s.djId; djBatch = s.djBatch ?? 0
         contextRoute = Self.route(from: s.contextRoute) ?? ((s.djId?.isEmpty == false) ? .playlist(s.djId!) : nil)
+        luaMix = s.luaMix
+        if let mix = s.luaMix {
+            contextRoute = .luaMix(mix)
+            luaSelection = LuaSelection(id: "lua:" + mix.id, title: mix.title, message: nil, request: mix.prompt,
+                                        batch: 0, nextStatus: nil, trackCount: mix.tracks.count,
+                                        queries: mix.queries, tracks: mix.tracks, local: true)
+        }
         #if DEBUG
         DebugHarness.fileLog("[restore] página de origen: \(String(describing: contextRoute)) · contexto «\(context)»")
         #endif
@@ -340,7 +349,7 @@ final class PlayerModel {
     private func beginQueue(_ tracks: [Track], at index: Int, from context: String, route: Route?,
                             handoff: (position: Double, playing: Bool, mode: RepeatMode)? = nil) {
         selectionGeneration += 1; radioRequest?.cancel(); radioPending = false; radioId = nil; radioBatch = 0; djId = nil; djBatch = 0
-        luaSelection = nil
+        luaSelection = nil; luaMix = nil
         #if DEBUG
         DebugHarness.fileLog("[cola] play \(tracks.count) pistas · desde «\(context)» · ruta \(String(describing: route))")
         #endif
@@ -362,6 +371,11 @@ final class PlayerModel {
     }
 
     func startRadio(_ seed: Track, notify: Bool = true) {
+        // El servidor Rust no tiene radios: sin personalización alojada, pulsar una canción solo la reproduce.
+        guard API.shared.profile.personalization else {
+            if current?.id != seed.id { play([seed], at: 0, from: seed.title) }
+            return
+        }
         radioRequest?.cancel()
         let account = Settings.shared.profileKey
         guard !account.isEmpty else { return }
@@ -427,19 +441,122 @@ final class PlayerModel {
         var batch: Int
         var nextStatus: String?
         var trackCount: Int
+        /// Servidor nuevo (`djLua`): búsquedas devueltas por el modelo y pistas elegidas en el catálogo.
+        var queries: [String] = []
+        var tracks: [Track] = []
+        /// `true` si la selección se resolvió en el cliente (contrato nuevo); `false` = colección `ai:` del servidor.
+        var local: Bool = false
     }
 
     /// Última selección preparada (la muestra el panel de Lua aunque aún no se reproduzca).
     private(set) var luaSelection: LuaSelection?
+    /// Selección local del contrato nuevo: se guarda para reabrir su página y restaurar la cola.
+    private(set) var luaMix: LuaMix?
     /// Selección recién aplicada que el panel debe abrir como playlist (y cerrarse). El panel la consume.
     /// Solo se marca si la petición se hizo desde el panel: al reabrirlo con algo ya sonando no debe saltar.
     private(set) var luaOpen: String?
     func consumeLuaOpen() -> String? { defer { luaOpen = nil }; return luaOpen }
 
-    /// `POST /dj`: pide una selección a Lua. `seed` es la canción de referencia (la del menú o la que suena).
-    /// No corta el audio actual: publica la colección al crearse y sondea hasta la primera tanda.
+    /// Pide música a Lua. En servidores con `djLua` usa el contrato nuevo (sugerencias del modelo + búsqueda en el
+    /// catálogo autorizado); en el servicio alojado anterior conserva el flujo de colecciones preparadas en servidor.
     func startLua(message raw: String, seed: Track?, requestId: String = UUID().uuidString,
                   attachedToPlayer: Bool = true, fromPanel: Bool = false) {
+        if API.shared.profile.djLua == true {
+            startServerLua(message: raw, seed: seed, attachedToPlayer: attachedToPlayer, fromPanel: fromPanel)
+        } else {
+            startLegacyLua(message: raw, seed: seed, requestId: requestId, attachedToPlayer: attachedToPlayer, fromPanel: fromPanel)
+        }
+    }
+
+    /// `GET/POST /dj` del servidor Rust: el modelo devuelve hasta 5 búsquedas y cada una se resuelve en el catálogo
+    /// por defecto del servidor (el cliente no elige fuente). La selección vive en el cliente y no corta el audio.
+    private func startServerLua(message raw: String, seed: Track?, attachedToPlayer: Bool, fromPanel: Bool) {
+        let prompt = LuaMixBuilder.prompt(raw, seed: seed)
+        guard !prompt.isEmpty else { Toast.shared.show("Escribe qué quieres escuchar", symbol: "text.cursor"); return }
+        let account = Settings.shared.profileKey
+        guard !account.isEmpty else { return }
+        radioRequest?.cancel()
+        let generation = selectionGeneration
+        luaSelection = LuaSelection(id: "", title: "Buscando canciones…", message: nil, request: prompt,
+                                    batch: -1, nextStatus: "queued", trackCount: 0, local: true)
+        Toast.shared.show("Lua está buscando canciones…", symbol: "sparkles")
+        radioRequest = Task {
+            do {
+                let settings = try await API.shared.djSettings()
+                guard settings.enabled, !settings.profile.isEmpty else {
+                    throw APIError.http(409, "{\"message\":\"DJ Lua no está activado en este servidor.\"}")
+                }
+                let queries = try await API.shared.djSuggestions(profile: settings.profile, prompt: prompt)
+                guard !Task.isCancelled, Settings.shared.profileKey == account else { return }
+                var lists: [[Track]] = []
+                for query in queries {
+                    if Task.isCancelled { return }
+                    lists.append(await Self.luaTracks(for: query))
+                }
+                guard !Task.isCancelled, Settings.shared.profileKey == account else { return }
+                let tracks = LuaMixBuilder.interleave(lists)
+                guard !tracks.isEmpty else {
+                    throw APIError.http(422, "{\"message\":\"Lua no encontró canciones para esa petición.\"}")
+                }
+                let mix = LuaMix(id: UUID().uuidString.lowercased(), prompt: prompt, title: LuaMixBuilder.title(prompt),
+                                 queries: queries, tracks: tracks)
+                luaMix = mix
+                luaSelection = LuaSelection(id: "lua:" + mix.id, title: mix.title, message: nil, request: prompt,
+                                            batch: 0, nextStatus: nil, trackCount: tracks.count,
+                                            queries: queries, tracks: tracks, local: true)
+                guard attachedToPlayer, selectionGeneration == generation else { return }
+                // La semilla que ya suena se queda como primera pista: solo se sustituye la continuación.
+                let keep = (seed != nil && current?.id == seed?.id) ? current : nil
+                let queueTracks = (keep.map { [$0] } ?? []) + tracks.filter { $0.id != keep?.id }
+                guard !queueTracks.isEmpty else { return }
+                let resumePoint = restoredAt
+                selectionGeneration += 1; radioId = nil; radioBatch = 0; djId = nil; djBatch = 0
+                shuffle = false; repeatMode = .off; restoredAt = nil
+                queue = queueTracks; order = Array(queue.indices); queueRevision &+= 1
+                context = mix.title
+                contextRoute = .luaMix(mix)
+                if keep != nil {
+                    pos = 0
+                    player.actionAtItemEnd = .advance
+                    if player.currentItem != nil {
+                        if let item = player.currentItem { itemPos[item] = 0 }
+                        enqueueNext()
+                        if !isPlaying { resume() }
+                    } else {
+                        restoredAt = resumePoint
+                        start(at: 0)
+                    }
+                } else { start(at: 0) }
+                saveState()
+                if fromPanel { luaOpen = "lua:" + mix.id }
+                Toast.shared.show("Lua ha preparado \(tracks.count) canciones", symbol: "sparkles")
+            } catch is CancellationError {
+                if luaSelection?.id == "" { luaSelection = nil }
+            } catch {
+                if luaSelection?.id == "" { luaSelection = nil }
+                if Settings.shared.profileKey == account { Toast.shared.show(error.localizedDescription, symbol: "exclamationmark.triangle") }
+            }
+        }
+    }
+
+    /// Busca una sugerencia en todas las fuentes autorizadas. Si no hay pistas pero sí un artista o álbum, usa sus canciones.
+    private static func luaTracks(for query: String) async -> [Track] {
+        guard let r = try? await API.shared.search(query) else { return [] }
+        if !r.tracks.isEmpty { return Array(r.tracks.prefix(8)) }
+        if let artist = r.artists.first(where: { !$0.id.isEmpty }),
+           let tracks = try? await API.shared.artistTracks(artist.id), !tracks.isEmpty {
+            return Array(tracks.prefix(8))
+        }
+        if let album = r.albums.first(where: { !$0.id.isEmpty }),
+           let detail = try? await API.shared.album(album.id), !detail.enriched.isEmpty {
+            return Array(detail.enriched.prefix(8))
+        }
+        return []
+    }
+
+    /// `POST /dj` (servicio alojado anterior): pide una selección a Lua. `seed` es la canción de referencia.
+    /// No corta el audio actual: publica la colección al crearse y sondea hasta la primera tanda.
+    private func startLegacyLua(message raw: String, seed: Track?, requestId: String, attachedToPlayer: Bool, fromPanel: Bool) {
         let cleaned = raw.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let message = String(cleaned.prefix(500))
         guard !message.isEmpty else { Toast.shared.show("Escribe qué quieres escuchar", symbol: "text.cursor"); return }
@@ -450,6 +567,7 @@ final class PlayerModel {
         // mientras Lua prepara la lista no invalida la petición (es una acción explícita del usuario).
         let generation = selectionGeneration
         let exclude = Array(order.map { queue[$0].id }.suffix(200))
+        luaMix = nil
         luaSelection = LuaSelection(id: "", title: "Preparando…", message: nil, request: message,
                                     batch: -1, nextStatus: "queued", trackCount: 0)
         Toast.shared.show("Lua está preparando la selección…", symbol: "sparkles")
@@ -476,6 +594,7 @@ final class PlayerModel {
                 let resumePoint = restoredAt          // punto guardado, si se conserva la pista restaurada
                 selectionGeneration += 1; radioId = nil; radioBatch = 0
                 djId = result.id; djBatch = result.batch
+                luaMix = nil
                 shuffle = false; repeatMode = .off; restoredAt = nil
                 queue = tracks; order = Array(queue.indices); queueRevision &+= 1
                 context = result.title.isEmpty ? "Lua" : result.title
@@ -508,20 +627,21 @@ final class PlayerModel {
 
     /// Refresca el estado de la selección del panel (sin esperar a que haya pistas).
     func refreshLua() async {
-        guard let id = luaSelection?.id else { return }
+        guard let id = luaSelection?.id, !id.isEmpty, !id.hasPrefix("lua:") else { return }
         guard let r = await API.shared.djSnapshot(id: id) else { return }
         luaSelection = LuaSelection(id: r.id, title: r.title, message: r.message, request: r.request,
                                     batch: r.batch, nextStatus: r.nextStatus, trackCount: r.trackCount)
     }
 
     /// Descarta el contexto de Lua (al cerrar la selección o cambiar de cola).
-    func clearLua() { luaSelection = nil }
+    func clearLua() { luaSelection = nil; luaMix = nil }
 
     /// Sustituye la cola desde el dispositivo controlador sin reutilizar las URLs de audio de ese dispositivo.
     func playRemoteQueue(_ tracks: [Track], at index: Int, shuffled: Bool,
                          handoff: (position: Double, playing: Bool, mode: RepeatMode)? = nil) {
         guard !tracks.isEmpty, tracks.indices.contains(index) else { return }
         luaSelection = nil      // una selección enviada desde la web abandona el contexto de Lua
+        luaMix = nil
         shuffle = shuffled
         beginQueue(tracks, at: index, from: "DuoMusic Connect", route: nil, handoff: handoff)
         PlaybackLog.shared.log("cola enviada desde otro dispositivo (\(tracks.count) pistas)")
@@ -674,7 +794,7 @@ final class PlayerModel {
         cancelPlaybackRestore()
         if keepQueue { saveState(sync: true) }
         selectionGeneration += 1; radioRequest?.cancel(); radioPending = false; radioId = nil; radioBatch = 0; djId = nil; djBatch = 0
-        luaSelection = nil
+        luaSelection = nil; luaMix = nil
         contextRoute = nil
         ListeningHistory.shared.finish()
         player.pause(); clearItems(); hlsOff.removeAll()
@@ -1311,5 +1431,7 @@ final class PlayerModel {
             if let a = animTall, keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) { info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = a }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        // En el coche, la plantilla «Ahora suena» usa este estado además de la velocidad: sin él CarPlay se queda en pausa.
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying && !isBuffering && !isStalled ? .playing : .paused
     }
 }

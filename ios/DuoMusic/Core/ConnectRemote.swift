@@ -244,7 +244,6 @@ final class ConnectRemote {
                   let self, self.socket === ws,
                   self.credential == API.shared.connectRequest()?.value(forHTTPHeaderField: "Authorization") else { return }
             OfflineCopies.shared.inventory(inventory, account: Settings.shared.profileKey)
-            if !API.shared.source.isEmpty && inventory.items[API.shared.source] == nil { API.shared.source = "" }
             API.shared.invalidateSources()
             Settings.shared.catalogRevision += 1
         }

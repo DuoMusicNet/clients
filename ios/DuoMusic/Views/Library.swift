@@ -124,7 +124,7 @@ struct LibraryView: View {
                                     }.frame(width: col, alignment: .leading)
                                 }.buttonStyle(PressScale())
                             }
-                            ForEach(lib.savedPlaylists.prefix(4)) { PlaylistCard(playlist: $0, size: col) }
+                            ForEach(lib.savedPlaylists.filter(\.available).prefix(4)) { PlaylistCard(playlist: $0, size: col) }
                             ForEach(lib.albums.prefix(8)) { AlbumCard(album: $0, size: col) }
                         }.padding(.horizontal, 20)
                     }
@@ -191,16 +191,17 @@ struct LibraryPlaylistsView: View {
                 .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
                 .swipeActions { Button("Eliminar", systemImage: "trash", role: .destructive) { lib.deletePlaylist(p.id) } }
             }
-            if !lib.savedPlaylists.isEmpty {
-                // Del catálogo, guardadas con «+» en su página: se abren con su contenido actual y no se editan
+            if lib.savedPlaylists.contains(where: \.available) {
+                // Del catálogo, guardadas con «+» en su página: se abren con su contenido actual y no se editan.
+                // Las que el servidor marca como no disponibles (referencias antiguas) se omiten.
                 Section {
-                    ForEach(lib.savedPlaylists) { p in
+                    ForEach(lib.savedPlaylists.filter(\.available)) { p in
                         NavigationLink(value: Route.playlist(p.id)) {
                             HStack(spacing: 14) {
                                 ArtworkView(url: p.coverUrl, seed: p.id, px: 160).frame(width: 52, height: 52)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(p.title).font(.body).lineLimit(1)
-                                    Text(p.available ? "\(p.trackCount) canciones" : "No disponible ahora").font(.subheadline).foregroundStyle(.secondary)
+                                    Text("\(p.trackCount) canciones").font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }
                         }

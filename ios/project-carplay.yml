@@ -19,6 +19,10 @@ targets:
       properties:
         com.apple.developer.carplay-audio: true
     settings:
+      base:
+        # La generación automática del manifiesto de escenas pisaba la escena de CarPlay
+        # (UISceneConfigurations quedaba vacío y CPTemplateApplicationScene lanzaba una excepción).
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: NO
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DEBUG PRIVATE_CARPLAY PRIVATE_PREVIEW

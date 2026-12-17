@@ -100,6 +100,7 @@ extension View {
             case .seeAll(let p): SeeAllView(payload: p)
             case .topSongs(let title, let tracks): SongListView(title: title, tracks: tracks)
             case .artistSongs(let id, let name, let top): ArtistSongsView(id: id, name: name, top: top)
+            case .luaMix(let mix): LuaMixView(mix: mix)
             }
         }
     }

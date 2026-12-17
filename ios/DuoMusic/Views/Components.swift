@@ -385,6 +385,8 @@ struct TrackMenu: View {
         }
         if API.shared.profile.personalization {
             Button("Crear radio de esta canción", systemImage: "dot.radiowaves.left.and.right") { player.startRadio(track) }
+        }
+        if API.shared.profile.personalization || API.shared.profile.djLua == true {
             Button("Pídeselo a DJ Lua", systemImage: "sparkles") { Router.shared.luaSeed = Router.LuaSeed(track: track) }
         }
         Menu("Añadir a una playlist", systemImage: "text.badge.plus") {

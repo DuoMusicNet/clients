@@ -210,11 +210,14 @@ struct Featured: Codable {
     var albums: Shelf<Album>; var artists: Shelf<ArtistInfo>; var followed: Shelf<Album>?
     /// Estante «Diario Amazon» (playlists editoriales del día); solo llega cuando la recolección diaria tiene datos.
     var pools: Shelf<PlaylistInfo>?
-    enum CodingKeys: String, CodingKey { case albums, artists, followed, pools }
+    /// Playlists editoriales de la portada del servidor (`/catalog/featured`).
+    var playlists: Shelf<PlaylistInfo>?
+    enum CodingKeys: String, CodingKey { case albums, artists, followed, pools, playlists }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         albums = c.v(.albums, Shelf()); artists = c.v(.artists, Shelf()); followed = try? c.decodeIfPresent(Shelf<Album>.self, forKey: .followed)
         pools = try? c.decodeIfPresent(Shelf<PlaylistInfo>.self, forKey: .pools)
+        playlists = try? c.decodeIfPresent(Shelf<PlaylistInfo>.self, forKey: .playlists)
     }
 }
 
@@ -236,6 +239,146 @@ struct DailyPools: Codable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encodeIfPresent(generatedAt.map { $0.timeIntervalSince1970 * 1000 }, forKey: .generatedAt)
         try c.encode(shelves, forKey: .shelves); try c.encode(note, forKey: .note)
+    }
+}
+
+// MARK: - Servidor Rust 1.14: DJ Lua, descubrimiento e historial
+
+/// `GET /dj`: ajustes del DJ Lua del nodo. `profile` identifica la configuración del modelo y se envía al pedir sugerencias.
+struct DJSettings: Equatable {
+    var enabled = false
+    var model = ""
+    var profile = ""
+    var provider = ""
+    var local = false
+}
+extension DJSettings: Decodable {
+    enum CodingKeys: String, CodingKey { case enabled, model, profile, provider, local }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = c.v(.enabled, false); model = c.v(.model, ""); profile = c.v(.profile, "")
+        provider = c.v(.provider, ""); local = c.v(.local, false)
+    }
+}
+
+/// `POST /dj` con `{profile, prompt}`: hasta 5 búsquedas que el cliente resuelve en su catálogo autorizado.
+struct DJReply: Decodable {
+    var queries: [String]
+    enum CodingKeys: String, CodingKey { case queries }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        queries = c.v(.queries, [String]())
+    }
+}
+
+struct MusicFacet: Decodable, Hashable {
+    var name: String; var count: Int
+    enum CodingKeys: String, CodingKey { case name, count }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = c.v(.name, ""); count = c.v(.count, 0)
+    }
+}
+
+struct DiscoveryTrend: Decodable {
+    var track: Track; var listeners: Int
+    enum CodingKeys: String, CodingKey { case track, listeners }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        track = c.v(.track, Track()); listeners = c.v(.listeners, 0)
+    }
+}
+
+/// `GET /library/discovery`: mezclas diaria/semanal, radar de artistas, novedades y tendencias calculadas en el nodo.
+struct LibraryDiscovery: Decodable {
+    var daily: [Track]; var weekly: [Track]; var recent: [Track]; var radar: [Track]
+    var personalized: Bool
+    var trends: [DiscoveryTrend]
+    var genres: [MusicFacet]; var moods: [MusicFacet]; var decades: [MusicFacet]
+    enum CodingKeys: String, CodingKey { case daily, weekly, recent, radar, personalized, trends, genres, moods, decades }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        daily = c.v(.daily, []); weekly = c.v(.weekly, []); recent = c.v(.recent, []); radar = c.v(.radar, [])
+        personalized = c.v(.personalized, false); trends = c.v(.trends, [])
+        genres = c.v(.genres, []); moods = c.v(.moods, []); decades = c.v(.decades, [])
+    }
+}
+
+/// Fila de `top`/`recent` de `GET /library/listening`: la pista puede faltar si ya no está en las fuentes accesibles.
+struct ListeningRank: Decodable, Identifiable, Hashable {
+    var id: String
+    var count: Int
+    var last: Double
+    var playedMs: Double
+    var track: Track?
+    enum CodingKeys: String, CodingKey { case id, count, last, playedMs, track }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.v(.id, ""); count = c.v(.count, 0); last = c.v(.last, 0); playedMs = c.v(.playedMs, 0)
+        track = try? c.decodeIfPresent(Track.self, forKey: .track)
+    }
+    var title: String { track?.title ?? id }
+    var artist: String { track?.artist ?? "" }
+}
+
+/// `GET /library/listening?period=week|month|year|all|YYYY` (el servidor registra las escuchas al reproducir).
+struct ListeningSummary: Decodable {
+    struct Totals: Decodable {
+        var plays: Int; var tracks: Int; var artists: Int; var playedMs: Double
+        enum CodingKeys: String, CodingKey { case plays, tracks, artists, playedMs }
+        init() { plays = 0; tracks = 0; artists = 0; playedMs = 0 }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            plays = c.v(.plays, 0); tracks = c.v(.tracks, 0); artists = c.v(.artists, 0); playedMs = c.v(.playedMs, 0)
+        }
+    }
+    struct Artist: Decodable, Identifiable {
+        var artist: String; var plays: Int; var playedMs: Double
+        var id: String { artist }
+        enum CodingKeys: String, CodingKey { case artist, plays, playedMs }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            artist = c.v(.artist, ""); plays = c.v(.plays, 0); playedMs = c.v(.playedMs, 0)
+        }
+    }
+    struct Album: Decodable, Identifiable {
+        var album: String; var artist: String; var plays: Int; var playedMs: Double
+        var id: String { album + "\u{0}" + artist }
+        enum CodingKeys: String, CodingKey { case album, artist, plays, playedMs }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            album = c.v(.album, ""); artist = c.v(.artist, ""); plays = c.v(.plays, 0); playedMs = c.v(.playedMs, 0)
+        }
+    }
+    struct Day: Decodable, Identifiable {
+        var date: String; var plays: Int; var playedMs: Double
+        var id: String { date }
+        enum CodingKeys: String, CodingKey { case date, plays, playedMs }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            date = c.v(.date, ""); plays = c.v(.plays, 0); playedMs = c.v(.playedMs, 0)
+        }
+    }
+    struct Year: Decodable { var year: String }
+
+    var enabled: Bool; var shareOwner: Bool; var period: String
+    var totals: Totals
+    var recent: [ListeningRank]; var top: [ListeningRank]
+    var artists: [Artist]; var albums: [Album]; var days: [Day]; var years: [Year]
+
+    enum CodingKeys: String, CodingKey { case enabled, shareOwner, period, totals, recent, top, artists, albums, days, years }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = c.v(.enabled, false); shareOwner = c.v(.shareOwner, false); period = c.v(.period, "all")
+        totals = c.v(.totals, Totals())
+        recent = c.v(.recent, []); top = c.v(.top, [])
+        artists = c.v(.artists, []); albums = c.v(.albums, []); days = c.v(.days, []); years = c.v(.years, [])
+    }
+}
+extension ListeningSummary {
+    init() {
+        enabled = false; shareOwner = false; period = "all"; totals = .init()
+        recent = []; top = []; artists = []; albums = []; days = []; years = []
     }
 }
 

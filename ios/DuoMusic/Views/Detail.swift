@@ -456,6 +456,32 @@ struct PlaylistView: View {
     }
 }
 
+/// Selección local de DJ Lua (servidor Rust): pistas resueltas en el catálogo a partir de las búsquedas del modelo.
+struct LuaMixView: View {
+    let mix: LuaMix
+    private let lib = LibraryStore.shared
+    @State private var saved = false
+
+    var body: some View {
+        let cover = mix.tracks.first?.coverUrl ?? ""
+        TrackListPage(title: mix.title, meta: "DJ Lua", tracks: mix.tracks, tintURL: cover, removeFrom: nil, route: .luaMix(mix)) {
+            ArtworkView(url: cover, seed: mix.id, px: 900, radius: 10)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    lib.createPlaylist(mix.title, with: mix.tracks)
+                    saved = true
+                    Toast.shared.show("Selección guardada en tus playlists", symbol: "checkmark")
+                } label: { Image(systemName: saved ? "checkmark" : "plus").contentTransition(.symbolEffect(.replace)) }
+                .disabled(saved || mix.tracks.isEmpty)
+                .accessibilityLabel(saved ? "Guardada en tus playlists" : "Guardar selección en tus playlists")
+            }
+        }
+    }
+}
+
 /// «Favoritos» (id "liked") o una playlist local.
 struct LocalPlaylistView: View {
     let id: String

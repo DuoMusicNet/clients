@@ -192,6 +192,15 @@ enum DebugHarness {
                 try? await Task.sleep(for: .seconds(6)); print("[debug] vuelve atrás"); router.homePath.removeLast()
             }
         }
+        // -DebugListening week|month|year|all: lee el historial del nodo y lo anota en debug.log (sin tocar privacidad).
+        if let period = arg("-DebugListening") {
+            Task { @MainActor in
+                do {
+                    let s = try await API.shared.listening(period: period.isEmpty ? "week" : period)
+                    DebugHarness.fileLog("[historial] \(s.period) enabled=\(s.enabled) share=\(s.shareOwner) escuchas=\(s.totals.plays) canciones=\(s.totals.tracks) artistas=\(s.totals.artists) ms=\(Int(s.totals.playedMs)) top=\(s.top.count) recientes=\(s.recent.count)")
+                } catch { DebugHarness.fileLog("[historial] ERROR \(error)") }
+            }
+        }
         if let qs = arg("-DebugSearchDump") {
             for q in qs.split(separator: "~").map(String.init) {
                 let t0 = CFAbsoluteTimeGetCurrent()

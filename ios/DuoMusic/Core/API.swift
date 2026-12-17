@@ -112,18 +112,6 @@ final class API: @unchecked Sendable {
     static var mediaOrigin: String { shared.profile.media }
     static func normalizeOrigin(_ raw: String) -> String? { MusicProfile.normalize(raw) }
 
-    var source: String {
-        get {
-            guard profile.standalone else { return "" }
-            return UserDefaults.standard.string(forKey: "source." + Settings.shared.profileKey) ?? ""
-        }
-        set { UserDefaults.standard.set(newValue, forKey: "source." + Settings.shared.profileKey) }
-    }
-    private func collection(_ path: String) -> String {
-        let id = source
-        guard !id.isEmpty else { return path }
-        return path + (path.contains("?") ? "&" : "?") + "source=" + enc(id)
-    }
     func sources() async throws -> MusicSources { try await get("/sources") }
     /// Retire pending catalog responses while keeping the player and user session.
     func invalidateSources() {
@@ -336,7 +324,57 @@ final class API: @unchecked Sendable {
         try await sendVoid("DELETE", "/history/listens", ["accountId": Settings.shared.userId])
     }
 
-    // MARK: - Radios y DJ Lua
+    // MARK: - DJ Lua nuevo (servidor Rust)
+
+    /// `GET /dj`: perfil del DJ Lua del nodo (`enabled`, `profile`, modelo y proveedor). No expone credenciales.
+    func djSettings() async throws -> DJSettings {
+        do { return try await get("/dj") } catch { throw Self.djError(error) }
+    }
+
+    /// `POST /dj` con `{profile, prompt}` (máx. 200 caracteres): hasta 5 búsquedas que resolver en el catálogo autorizado.
+    func djSuggestions(profile: String, prompt: String) async throws -> [String] {
+        do {
+            let reply: DJReply = try await send("POST", "/dj", ["profile": profile, "prompt": prompt])
+            return reply.queries
+        } catch { throw Self.djError(error) }
+    }
+
+    /// Traduce los códigos del DJ a mensajes que se puedan enseñar al usuario.
+    private static func djError(_ error: Error) -> Error {
+        guard case APIError.http(let code, let body) = error,
+              let data = body.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let kind = object["error"] as? String else { return error }
+        let message: String
+        switch kind {
+        case "DJ_DISABLED": message = "DJ Lua no está activado en este servidor."
+        case "DJ_CHANGED": message = "El administrador ha cambiado el modelo de DJ Lua. Inténtalo de nuevo."
+        case "DJ_BUSY": message = "Lua está ocupado ahora mismo. Espera un momento."
+        case "DJ_UNAVAILABLE": message = "El proveedor de IA de este servidor no está disponible."
+        case "DJ_INVALID_RESPONSE": message = "Lua devolvió una respuesta no válida. Inténtalo de nuevo."
+        case "SOURCE_NOT_FOUND": message = "No tienes acceso a ninguna fuente de música en este servidor."
+        default: return error
+        }
+        let payload = try? JSONSerialization.data(withJSONObject: ["error": kind, "message": message])
+        return APIError.http(code, payload.flatMap { String(data: $0, encoding: .utf8) } ?? body)
+    }
+
+    // MARK: - Historial de escucha del nodo
+
+    /// `GET /library/listening?period=week|month|year|all|YYYY`: totales, top y recientes registrados por el servidor.
+    func listening(period: String = "all") async throws -> ListeningSummary {
+        try await get("/library/listening?period=" + enc(period))
+    }
+    /// `PUT /library/listening`: activar/desactivar el registro y si se comparte el resumen con el propietario.
+    func setListening(enabled: Bool, shareOwner: Bool) async throws {
+        try await sendVoid("PUT", "/library/listening", ["enabled": enabled, "shareOwner": enabled && shareOwner])
+    }
+    /// `DELETE /library/listening`: borrar el historial sin cambiar la preferencia.
+    func clearListening() async throws {
+        try await sendVoid("DELETE", "/library/listening", nil)
+    }
+
+    // MARK: - Radios y DJ Lua (servicio alojado anterior)
 
     func startRadio(seed: Track, requestId: String) async throws -> AICollection {
         let first: AICollection = try await send("POST", "/radios", ["accountId": Settings.shared.userId, "requestId": requestId, "seed": Self.snapshot(seed)])
@@ -491,6 +529,7 @@ final class API: @unchecked Sendable {
                 f.albums.items.forEach { albumPreviews[$0.id] = $0 }; f.followed?.items.forEach { albumPreviews[$0.id] = $0 }
                 f.artists.items.forEach { if !$0.id.isEmpty { artistPreviews[$0.id] = $0 } }
                 f.pools?.items.forEach { playlistPreviews[$0.id] = $0 }
+                f.playlists?.items.forEach { playlistPreviews[$0.id] = $0 }
             case let d as DailyPools: d.shelves.forEach { $0.items.forEach { playlistPreviews[$0.id] = $0 } }      // diarias y Descubrimiento
             case let r as SearchResp:
                 r.albums.forEach { albumPreviews[$0.id] = $0 }; r.playlists.forEach { playlistPreviews[$0.id] = $0 }
@@ -515,9 +554,9 @@ final class API: @unchecked Sendable {
     func prewarmStale() {
         Task.detached(priority: .utility) { [self] in _ = featuredStale(); _ = dailyPoolsStale(); _ = discoveryStale() }
     }
-    func featuredStale() -> Featured? { stale(collection("/catalog/featured")) }
-    func dailyPoolsStale() -> DailyPools? { stale(collection("/catalog/daily")) }
-    func discoveryStale() -> DailyPools? { stale(collection("/catalog/discovery")) }
+    func featuredStale() -> Featured? { stale("/catalog/featured") }
+    func dailyPoolsStale() -> DailyPools? { stale("/catalog/daily") }
+    func discoveryStale() -> DailyPools? { stale("/catalog/discovery") }
     func albumStale(_ id: String) -> AlbumResp? { stale("/catalog/albums/" + seg(id)) }
     func artistStale(_ id: String) -> ArtistResp? { stale("/catalog/artists/" + seg(id)) }
     func playlistStale(_ id: String) -> PlaylistResp? { stale("/catalog/playlists/" + seg(id)) }
@@ -652,16 +691,20 @@ final class API: @unchecked Sendable {
     // MARK: - Catálogo
 
     /// Portada; incluye las novedades de los artistas seguidos (personalizada: la caché se borra al cambiar de cuenta).
-    func featured(force: Bool = false) async throws -> Featured { try await cached(collection("/catalog/featured"), ttl: 120, force: force) }
+    /// La fuente/módulo la decide el servidor (`defaultSource`); el cliente nunca envía `source=`.
+    func featured(force: Bool = false) async throws -> Featured { try await cached("/catalog/featured", ttl: 120, force: force) }
     /// Listas diarias editoriales de Amazon.
-    func dailyPools(force: Bool = false) async throws -> DailyPools { try await cached(collection("/catalog/daily"), ttl: 600, force: force) }
+    func dailyPools(force: Bool = false) async throws -> DailyPools { try await cached("/catalog/daily", ttl: 600, force: force) }
     /// Descubrimiento: playlists editoriales (las de la web en /descubrimiento). Misma forma que las listas diarias.
-    func discovery(force: Bool = false) async throws -> DailyPools { try await cached(collection("/catalog/discovery"), ttl: 1800, force: force) }
+    func discovery(force: Bool = false) async throws -> DailyPools { try await cached("/catalog/discovery", ttl: 1800, force: force) }
+    /// Descubrimiento del nodo (`GET /library/discovery`): mezclas diaria y semanal, radar, novedades y tendencias.
+    func libraryDiscovery(force: Bool = false) async throws -> LibraryDiscovery { try await cached("/library/discovery", ttl: 600, force: force) }
+    func libraryDiscoveryStale() -> LibraryDiscovery? { stale("/library/discovery") }
     func search(_ q: String) async throws -> SearchResp {
         #if DEBUG
         if let d = DebugHarness.arg("-DebugSearchDelay").flatMap(Int.init) { try? await Task.sleep(for: .milliseconds(d)) }
         #endif
-        var r: SearchResp = try await get(collection("/catalog/search?q=" + enc(q))); r.fillIds(); remember(r); return r }
+        var r: SearchResp = try await get("/catalog/search?q=" + enc(q)); r.fillIds(); remember(r); return r }
     func album(_ id: String, force: Bool = false) async throws -> AlbumResp { try await cached("/catalog/albums/" + seg(id), force: force) }
     func artist(_ id: String, force: Bool = false) async throws -> ArtistResp { try await cached("/catalog/artists/" + seg(id), force: force) }
     /// Con el título conocido (`?title=`): las playlists del diario no pasan por la búsqueda y el servidor no lo recuerda.
@@ -731,8 +774,20 @@ final class API: @unchecked Sendable {
     /// Seguir (`PUT`, idempotente) o dejar de seguir (`DELETE`). La lista vive en `/library.following`.
     func follow(_ a: FollowedEntry) async throws -> LibraryWrite {
         var body: [String: Any] = ["name": a.name]
-        if a.imageUrl.hasPrefix("https://") { body["imageUrl"] = a.imageUrl }
+        if let image = Self.catalogArtworkPath(a.imageUrl) {
+            body["imageUrl"] = image
+        } else if API.shared.profile.hosted && a.imageUrl.hasPrefix("https://") {
+            body["imageUrl"] = a.imageUrl
+        }
         return try await send("PUT", "/following/" + seg(a.id), body)
+    }
+    /// El servidor Rust espera la ruta relativa `/api/v1/catalog/artwork/…` (no la URL absoluta), tanto si el
+    /// artista llega con URL absoluta como si ya viene relativa.
+    private static func catalogArtworkPath(_ raw: String) -> String? {
+        if raw.hasPrefix("/api/v1/catalog/artwork/") { return raw }
+        guard let c = URLComponents(string: raw), c.scheme == "https",
+              c.percentEncodedPath.hasPrefix("/api/v1/catalog/artwork/") else { return nil }
+        return c.percentEncodedPath
     }
     func unfollow(_ id: String) async throws -> LibraryWrite { try await send("DELETE", "/following/" + seg(id)) }
 

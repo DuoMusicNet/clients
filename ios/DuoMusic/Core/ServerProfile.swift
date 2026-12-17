@@ -27,6 +27,12 @@ struct MusicDiscovery: Decodable {
         let privateArtwork: Bool?
         let history: Bool?
         let personalization: Bool?
+        /// DJ Lua del servidor nuevo: `GET /dj` + `POST /dj` (sugerencias que el cliente busca en el catálogo).
+        let djLua: Bool?
+        /// Historial de escucha propio del nodo (`/library/listening`); el servidor lo registra al reproducir.
+        let listeningHistory: Bool?
+        /// Descubrimiento del nodo (`/library/discovery`): mezclas diaria/semanal, radar, novedades y tendencias.
+        let discovery: Bool?
     }
 }
 
@@ -43,6 +49,10 @@ struct MusicProfile: Codable, Equatable {
     var relayed: Bool?
     var downloads: Bool?
     var preferDirect: Bool?
+    /// Capacidades del servidor Rust: nil en perfiles guardados por versiones anteriores.
+    var djLua: Bool?
+    var listeningHistory: Bool?
+    var discovery: Bool?
     var queueScope: String?
     var playbackMode: String?
     var playbackResume: Bool?
@@ -306,13 +316,19 @@ enum MusicDirectory {
 
     static func discover(_ origin: String, probe: Bool = false) async throws -> MusicProfile {
         let info: MusicDiscovery = try await call(origin, "/api/v1", probe: probe)
+        return try profile(from: info, origin: origin)
+    }
+
+    /// Construye el perfil a partir del descubrimiento (`GET /api/v1`). Separado para poder probar el mapeo sin red.
+    static func profile(from info: MusicDiscovery, origin: String) throws -> MusicProfile {
         guard info.apiVersion == 1 else { throw DirectoryError.unsupported }
         let caps = info.capabilities
         let own = caps?.serverSideAudio == true
         return MusicProfile(origin: origin, serverId: info.serverId ?? "", name: info.serverName ?? "DuoMusic",
             issuer: info.accounts?.linked == true ? info.accounts?.origin : nil,
             standalone: own, history: caps?.history ?? !own, personalization: caps?.personalization ?? !own,
-            privateArtwork: caps?.privateArtwork ?? false, relayed: caps?.relayed, downloads: caps?.downloads, preferDirect: caps?.preferDirect)
+            privateArtwork: caps?.privateArtwork ?? false, relayed: caps?.relayed, downloads: caps?.downloads, preferDirect: caps?.preferDirect,
+            djLua: caps?.djLua, listeningHistory: caps?.listeningHistory, discovery: caps?.discovery)
     }
 
     static func open(_ item: DirectoryServer) async throws -> (MusicProfile, AuthReply) {

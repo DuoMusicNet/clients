@@ -18,8 +18,6 @@ struct AccountView: View {
     @State private var alternatives: [DirectoryServer]?
     @State private var switching = false
     @State private var switchError: String?
-    @State private var sources: MusicSources?
-    @State private var source = API.shared.source
     private let profile = API.shared.profile
     private let updater = UpdateChecker.shared
 
@@ -57,18 +55,7 @@ struct AccountView: View {
                         if switching { ProgressView() }
                         if let switchError { Text(switchError).font(.footnote).foregroundStyle(.red) }
                     }
-                    if let options = sources, !options.items.isEmpty {
-                        Picker("Módulo", selection: $source) {
-                            Text("Predeterminado").tag("")
-                            ForEach(options.items.values.sorted { $0.name < $1.name }) { item in
-                                Text(item.name + (item.available ? "" : " · Sin conexión")).tag(item.id)
-                            }
-                        }
-                        .onChange(of: source) { _, value in
-                            API.shared.source = value
-                            s.catalogRevision += 1
-                        }
-                    }
+                    // La fuente/módulo de catálogo la define el servidor (defaultSource); aquí no se elige.
                 }
                 Section {
                     if profile.access.transcode != false {
@@ -102,6 +89,13 @@ struct AccountView: View {
                 }
 
                 if profile.personalization { personalizationSection }
+                if profile.listeningHistory == true {
+                    Section("Historial de escucha") {
+                        NavigationLink { ListeningView() } label: {
+                            Label("Ver historial y privacidad", systemImage: "clock.arrow.circlepath")
+                        }
+                    }
+                }
                 if profile.hosted {
                     Section {
                         LabeledContent("Versión", value: "\(UpdateChecker.currentVersion) (\(UpdateChecker.currentBuild))")
@@ -157,16 +151,8 @@ struct AccountView: View {
                 if profile.personalization { personalization = try? await API.shared.personalization() }
             }
             .task(id: s.catalogRevision) {
-                if profile.standalone {
-                    guard let current = try? await API.shared.sources(), !Task.isCancelled else { return }
-                    sources = current
-                    OfflineCopies.shared.inventory(current, account: s.profileKey)
-                    if current.items[source] == nil, !source.isEmpty {
-                        source = ""
-                        API.shared.source = ""
-                        s.catalogRevision += 1
-                    }
-                }
+                guard profile.standalone, let current = try? await API.shared.sources(), !Task.isCancelled else { return }
+                OfflineCopies.shared.inventory(current, account: s.profileKey)
             }
             .confirmationDialog("¿Borrar tu historial de escucha?", isPresented: $confirmDeleteHistory, titleVisibility: .visible) {
                 Button("Borrar historial", role: .destructive) { deleteHistory() }
