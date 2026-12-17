@@ -51,7 +51,7 @@
 
     <section class="subhero wrap">
       <div>
-        <div class="supra"><p class="overline">DuoMusic Server · v1.13.0</p><a href="/server/es" lang="es" hreflang="es">Español</a></div>
+        <div class="supra"><p class="overline">DuoMusic Server · v1.14.0</p><a href="/server/es" lang="es" hreflang="es">Español</a></div>
         <h1>Your music.<br><span>On your server.</span></h1>
         <p>Install DuoMusic Server on your Linux machine. Set up your library using the command line or API and choose whether to link an account.</p>
         <div class="actions"><a class="btn primary" href="#linux"><svg class="i" aria-hidden="true"><use href="#down"/></svg>Download for Linux</a>
@@ -71,18 +71,19 @@
       <p>Run <code>uname -m</code> on your server. Choose x86-64 for <code>x86_64</code> and ARM64 for <code>aarch64</code> or <code>arm64</code>.</p>
       <div class="two-up">
         <article class="package" id="amd64">
-          <div class="pkg-line"><h3>Linux x86-64</h3><span>8.2 MB · .tar.gz</span></div>
+          <div class="pkg-line"><h3>Linux x86-64</h3><span>6.5 MB · .tar.gz</span></div>
           <p>For most desktops and servers with an Intel or AMD processor.</p>
-          <div class="actions"><a class="btn secondary" href="/releases/server/DuoMusic-Server-1.13.0-linux-amd64.tar.gz" download><svg class="i" aria-hidden="true"><use href="#down"/></svg>Download x86-64</a></div>
-          <details class="hash"><summary>SHA-256</summary><code>a589e9958ce4e412979c826e03d6b71db469d610be383e045195eee394de8073</code></details>
+          <div class="actions"><a class="btn secondary" href="/releases/server/DuoMusic-Server-1.14.0-linux-amd64.tar.gz" download><svg class="i" aria-hidden="true"><use href="#down"/></svg>Download x86-64</a></div>
+          <details class="hash"><summary>SHA-256</summary><code>0e47ffa5b26ce825aabb23c125b1c39bf450737e4ad2c73914ffe41140a1868c</code></details>
         </article>
         <article class="package" id="arm64">
-          <div class="pkg-line"><h3>Linux ARM64</h3><span>7.6 MB · .tar.gz</span></div>
+          <div class="pkg-line"><h3>Linux ARM64</h3><span>6.0 MB · .tar.gz</span></div>
           <p>For Raspberry Pi running 64-bit Linux and other ARM64 devices.</p>
-          <div class="actions"><a class="btn secondary" href="/releases/server/DuoMusic-Server-1.13.0-linux-arm64.tar.gz" download><svg class="i" aria-hidden="true"><use href="#down"/></svg>Download ARM64</a></div>
-          <details class="hash"><summary>SHA-256</summary><code>e048de932d4d4693c6d0b853205b6720a92d4a9097d5c0b44776c9c91876ec29</code></details>
+          <div class="actions"><a class="btn secondary" href="/releases/server/DuoMusic-Server-1.14.0-linux-arm64.tar.gz" download><svg class="i" aria-hidden="true"><use href="#down"/></svg>Download ARM64</a></div>
+          <details class="hash"><summary>SHA-256</summary><code>63ee837d136729ed605dd0929c6a53795fa1773b6d11538db56840f54ca3fd30</code></details>
         </article>
       </div>
+      <p class="extra"><strong>The public server uses the command line and API. Upgrading from 1.13 or earlier removes the local web player and administration panel. You can still use the native clients and the hosted DuoMusic player.</strong></p>
       <p class="extra">DuoMusic Server supports community playlists, library matching and music requests. Installers are signed with Ed25519. To approve future updates in the web player, run <code>sudo duomusic actualizaciones</code> on your server.</p>
       <div class="more"><a href="/releases/server/SHA256SUMS" download="SHA256SUMS">Download checksums (SHA256SUMS)</a></div>
     </section>
@@ -98,18 +99,18 @@
           <p>Save the package and <a href="/releases/server/SHA256SUMS" download="SHA256SUMS">SHA256SUMS</a> in a new folder. Open a terminal there and use the commands for your processor.</p>
           <details class="commands" open>
             <summary>Linux x86-64</summary>
-            <pre><code>grep -F '  DuoMusic-Server-1.13.0-linux-amd64.tar.gz' SHA256SUMS | sha256sum -c - &amp;&amp;
-tar -xzf DuoMusic-Server-1.13.0-linux-amd64.tar.gz &amp;&amp;
-cd DuoMusic-Server-1.13.0-linux-amd64 &amp;&amp;
+            <pre><code>grep -F '  DuoMusic-Server-1.14.0-linux-amd64.tar.gz' SHA256SUMS | sha256sum -c - &amp;&amp;
+tar -xzf DuoMusic-Server-1.14.0-linux-amd64.tar.gz &amp;&amp;
+cd DuoMusic-Server-1.14.0-linux-amd64 &amp;&amp;
 sha256sum -c SHA256SUMS &amp;&amp;
 sudo apt install ffmpeg python3 ca-certificates &amp;&amp;
 sudo bash instalar.sh</code></pre>
           </details>
           <details class="commands">
             <summary>Linux ARM64</summary>
-            <pre><code>grep -F '  DuoMusic-Server-1.13.0-linux-arm64.tar.gz' SHA256SUMS | sha256sum -c - &amp;&amp;
-tar -xzf DuoMusic-Server-1.13.0-linux-arm64.tar.gz &amp;&amp;
-cd DuoMusic-Server-1.13.0-linux-arm64 &amp;&amp;
+            <pre><code>grep -F '  DuoMusic-Server-1.14.0-linux-arm64.tar.gz' SHA256SUMS | sha256sum -c - &amp;&amp;
+tar -xzf DuoMusic-Server-1.14.0-linux-arm64.tar.gz &amp;&amp;
+cd DuoMusic-Server-1.14.0-linux-arm64 &amp;&amp;
 sha256sum -c SHA256SUMS &amp;&amp;
 sudo apt install ffmpeg python3 ca-certificates &amp;&amp;
 sudo bash instalar.sh</code></pre>

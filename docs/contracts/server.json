@@ -1,27 +1,27 @@
 {
-  "tag_name": "v1.13.0",
-  "name": "DuoMusic Server 1.13.0",
+  "tag_name": "v1.14.0",
+  "name": "DuoMusic Server 1.14.0",
   "prerelease": false,
   "draft": false,
   "assets": [
     {
-      "name": "DuoMusic-Server-1.13.0-linux-amd64.tar.gz",
-      "size": 8178056,
-      "sha256": "a589e9958ce4e412979c826e03d6b71db469d610be383e045195eee394de8073",
-      "browser_download_url": "https://duomusic.net/releases/server/DuoMusic-Server-1.13.0-linux-amd64.tar.gz",
-      "ed25519": "CG9J4BAiShcfNJ5wnX8zaBjUBS8C4LEXFxqLEspoCKco/Cp3wVOVztfi2Dox6OQCQ45Z2YzMytgNNuX9yytWBA=="
+      "name": "DuoMusic-Server-1.14.0-linux-amd64.tar.gz",
+      "size": 6539497,
+      "sha256": "0e47ffa5b26ce825aabb23c125b1c39bf450737e4ad2c73914ffe41140a1868c",
+      "browser_download_url": "https://duomusic.net/releases/server/DuoMusic-Server-1.14.0-linux-amd64.tar.gz",
+      "ed25519": "kHhp7Tzjqk+9k01tpD5OnkXRzD8qr9w6R7uUKrqF17Hl7ph7VdPEkSipKkX4g48x3uavI0zyLF1uo3FnxFIhDw=="
     },
     {
-      "name": "DuoMusic-Server-1.13.0-linux-arm64.tar.gz",
-      "size": 7600534,
-      "sha256": "e048de932d4d4693c6d0b853205b6720a92d4a9097d5c0b44776c9c91876ec29",
-      "browser_download_url": "https://duomusic.net/releases/server/DuoMusic-Server-1.13.0-linux-arm64.tar.gz",
-      "ed25519": "5oePIXa1g/cQ9v3UlHMJR3gfF+m+lH2JuVi6+soocJxlD4F2i2TuTXDz3wD+udb5vWNdXF4SyDyyNmMtrhuACA=="
+      "name": "DuoMusic-Server-1.14.0-linux-arm64.tar.gz",
+      "size": 6036769,
+      "sha256": "63ee837d136729ed605dd0929c6a53795fa1773b6d11538db56840f54ca3fd30",
+      "browser_download_url": "https://duomusic.net/releases/server/DuoMusic-Server-1.14.0-linux-arm64.tar.gz",
+      "ed25519": "RgscIjc+lJiyLnzsGLVSCc3mkMcY2vXhbNthZmpAaK4qYCX/N/U2tTgWKFs44Lz6DA/4a3PkjUykN8vMhKvkAA=="
     },
     {
       "name": "SHA256SUMS",
       "size": 216,
-      "sha256": "0c0ca43f7bce7f68f54916674c3e490cad136bb819e627744dc8c7e04fcd3a2f",
+      "sha256": "6939dab24d7be6f258a2eac743fa48ec7c663e47d27ad2dad2a756eb07895402",
       "browser_download_url": "https://duomusic.net/releases/server/SHA256SUMS"
     }
   ]

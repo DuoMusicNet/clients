@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "DuoMusic Accounts",
-    "version": "1.13.0",
+    "version": "1.14.0",
     "description": "Optional directory for owners and guests. Send account credentials only to the chosen issuer. All time fields are Unix milliseconds unless noted. Clients never call the internal /v1/nodes interface."
   },
   "servers": [
