@@ -152,6 +152,8 @@ struct DirectoryServer: Decodable, Identifiable {
     let relayRequired: Bool?
     let directOrigin: String?
     let lanOrigin: String?
+    /// Estado de la invitación (`pending`, `accepted`, `active`); las pendientes no se abren como servidor.
+    var state: String? = nil
     var choices:[DirectoryServer]{
         var rows=[DirectoryServer]()
         if relayRequired != true,let lanOrigin,let directOrigin,MusicProfile.normalize(lanOrigin)==lanOrigin,
@@ -211,6 +213,7 @@ struct DirectorySession: Codable {
 
 enum DirectoryError: LocalizedError {
     case storage, identity, expired, access, unsupported, relay, relayOffline, directUnavailable
+    case credentials, passkey, noServers, network, message(String)
     var errorDescription: String? {
         switch self {
         case .directUnavailable: "No se pudo conectar directamente. Puedes elegir Usar pasarela de DuoMusic."
@@ -221,6 +224,11 @@ enum DirectoryError: LocalizedError {
         case .expired: "El código o la sesión han caducado. Vuelve a autorizar DuoMusic."
         case .access: "Tu cuenta no tiene acceso a este servidor."
         case .unsupported: "El servicio no es compatible. Comprueba la dirección HTTPS."
+        case .credentials: "Usuario o contraseña incorrectos"
+        case .passkey: "Esta cuenta requiere una llave de acceso. Inicia sesión desde la web de DuoMusic."
+        case .noServers: "Tu cuenta todavía no tiene acceso a ningún servidor. Acepta una invitación en Mis servidores."
+        case .network: "No se pudo conectar con DuoMusic"
+        case .message(let message): message
         }
     }
 }
@@ -234,6 +242,10 @@ final class NoServerRedirect: NSObject, URLSessionTaskDelegate, @unchecked Senda
 
 /// Directory requests never share a cookie store or default Authorization header with the player.
 enum MusicDirectory {
+    /// Servicio oficial de cuentas de DuoMusic: fijo, no se escribe en el login.
+    static let officialIssuer = "https://api.duomusic.net"
+    static let officialWeb = "https://web.duomusic.net"
+
     private static let http: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.httpCookieStorage = nil; cfg.httpShouldSetCookies = false; cfg.urlCache = nil
@@ -291,6 +303,64 @@ enum MusicDirectory {
             return
         }
         throw DirectoryError.expired
+    }
+
+    /// Inicia sesión en el servicio oficial de cuentas con usuario y contraseña de la plataforma.
+    /// Guarda la sesión del directorio en el llavero (separada de la sesión de música del servidor elegido).
+    static func login(username: String, password: String) async throws {
+        let issuer = officialIssuer
+        struct Service: Decodable { var service: String; var issuer: String }
+        let hub: Service
+        do { hub = try await call(issuer, "/v1") } catch is URLError { throw DirectoryError.network }
+        guard hub.service == "accounts", hub.issuer == issuer else { throw DirectoryError.identity }
+        guard let url = URL(string: issuer + "/v1/auth/login") else { throw DirectoryError.unsupported }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["username": username, "password": password, "transport": "bearer"])
+        let data: Data
+        let response: URLResponse
+        do { (data, response) = try await http.data(for: request) } catch is URLError { throw DirectoryError.network }
+        guard let reply = response as? HTTPURLResponse, data.count <= 1_048_576 else { throw DirectoryError.unsupported }
+        struct LoginReply: Decodable {
+            struct Session: Decodable { let token: String }
+            let session: Session
+        }
+        switch reply.statusCode {
+        case 200...299:
+            guard let decoded = try? JSONDecoder().decode(LoginReply.self, from: data), !decoded.session.token.isEmpty else { throw DirectoryError.identity }
+            try DirectorySession(issuer: issuer, token: decoded.session.token).save()
+        case 202:
+            throw DirectoryError.passkey
+        case 401, 403:
+            throw DirectoryError.credentials
+        case 429:
+            throw DirectoryError.message(serverMessage(data) ?? "Demasiados intentos. Espera un momento e inténtalo de nuevo.")
+        default:
+            throw DirectoryError.message(serverMessage(data) ?? "No se pudo iniciar sesión en DuoMusic.")
+        }
+    }
+
+    private static func serverMessage(_ data: Data) -> String? {
+        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let m = o["message"] as? String, !m.isEmpty else { return nil }
+        return m
+    }
+
+    /// Servidores de la cuenta general (sin duplicar rutas del mismo servidor ni invitaciones pendientes).
+    static func memberships() async throws -> [DirectoryServer] {
+        struct Page: Decodable { let items: [DirectoryServer] }
+        guard let account = DirectorySession.load() else { throw DirectoryError.expired }
+        let list: Page = try await call(account.issuer, "/v1/me/servers", account: account)
+        var seen = Set<String>()
+        return list.items.filter { $0.state != "pending" && seen.insert($0.serverId).inserted }
+    }
+
+    /// Servidor con el que entrar desde el login: el último usado si sigue disponible, o el primero accesible.
+    static func preferredServer(from list: [DirectoryServer]) -> DirectoryServer? {
+        let saved = UserDefaults.standard.string(forKey: "lastDirectoryServerId") ?? ""
+        let usable = list.filter { $0.relayRequired != true }
+        return usable.first { $0.serverId == saved } ?? usable.first
     }
 
     static func servers() async throws -> [DirectoryServer] {

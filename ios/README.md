@@ -16,4 +16,4 @@ Para validar los modelos, la cola, los permisos, las copias interrumpidas y Jam 
 for test in Tests/test-*.sh; do bash "$test"; done
 ```
 
-Puedes acceder con tu cuenta de DuoMusic o con un servidor HTTPS por URL. **Biblioteca → Comunidad** muestra playlists y perfiles cuando has conectado una cuenta general.
+Inicia sesión con tu cuenta de DuoMusic (usuario y contraseña de la plataforma). Si tu cuenta tiene varios servidores, elíguelo en Ajustes. **Biblioteca → Comunidad** muestra playlists y perfiles.

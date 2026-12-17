@@ -15,7 +15,7 @@ struct AccountView: View {
     @State private var personalizationBusy = false
     @State private var confirmDeleteHistory = false
     @State private var confirmDisablePersonalization = false
-    @State private var alternatives: [DirectoryServer]?
+    @State private var servers: [DirectoryServer]?
     @State private var switching = false
     @State private var switchError: String?
     private let profile = API.shared.profile
@@ -30,30 +30,32 @@ struct AccountView: View {
                             .frame(width: 56, height: 56).background(Color.accentColor.opacity(0.14), in: Circle())
                         Text(s.username.isEmpty ? "Duomusic" : s.username).font(.title3.weight(.semibold))
                     }.padding(.vertical, 4)
-                    LabeledContent(profile.name, value: profile.origin)
-                    if let issuer = profile.issuer {
-                        Button("Cambiar de servidor") {
-                            Task {
-                                switching = true; switchError = nil
-                                defer { switching = false }
-                                do { alternatives = try await MusicDirectory.servers().filter {
-                                    $0.serverId != profile.serverId || $0.directOrigin != nil || $0.origin != profile.origin
-                                } }
-                                catch { switchError = error.localizedDescription }
-                            }
-                        }.disabled(switching)
-                        if let url = URL(string: issuer + "/") { Link("Gestionar invitaciones", destination: url) }
-                        if alternatives?.isEmpty == true { Text("Esta cuenta solo pertenece a este servidor.").foregroundStyle(.secondary) }
-                        ForEach(alternatives ?? []) { server in
+                    // Si la cuenta tiene varios servidores, se elige aquí; con uno solo no hace falta selector.
+                    if let list = servers, list.count > 1 {
+                        ForEach(list) { server in
                             Button { switchServer(server) } label: {
-                                VStack(alignment: .leading) {
-                                    Text(server.serverId == profile.serverId ? "Reconectar · " + server.name : server.name)
-                                    Text(server.label).font(.caption).foregroundStyle(.secondary)
+                                HStack(alignment: .center, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(server.name)
+                                            .foregroundStyle(server.serverId == profile.serverId ? Color.accentColor : Color.primary)
+                                        Text(server.relayRequired == true ? "Pasarela desconectada" : server.origin)
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer(minLength: 0)
+                                    if server.serverId == profile.serverId {
+                                        Image(systemName: "checkmark").font(.footnote.weight(.bold)).foregroundStyle(Color.accentColor)
+                                    }
                                 }
-                            }.disabled(switching || server.relayRequired == true)
+                            }
+                            .disabled(switching || server.relayRequired == true || server.serverId == profile.serverId)
                         }
-                        if switching { ProgressView() }
-                        if let switchError { Text(switchError).font(.footnote).foregroundStyle(.red) }
+                    } else {
+                        LabeledContent(profile.name, value: profile.origin)
+                    }
+                    if switching { ProgressView() }
+                    if let switchError { Text(switchError).font(.footnote).foregroundStyle(.red) }
+                    if profile.issuer != nil, let url = URL(string: MusicDirectory.officialWeb + "/servers") {
+                        Link("Gestionar mis servidores", destination: url)
                     }
                     // La fuente/módulo de catálogo la define el servidor (defaultSource); aquí no se elige.
                 }
@@ -149,6 +151,7 @@ struct AccountView: View {
             .onAppear(perform: refreshCache)
             .task {
                 if profile.personalization { personalization = try? await API.shared.personalization() }
+                if profile.issuer != nil { servers = try? await MusicDirectory.memberships() }
             }
             .task(id: s.catalogRevision) {
                 guard profile.standalone, let current = try? await API.shared.sources(), !Task.isCancelled else { return }
@@ -233,6 +236,7 @@ struct AccountView: View {
                     PlayerModel.shared.stop(keepQueue: true)
                     LibraryStore.shared.signedOut()
                 }
+                UserDefaults.standard.set(item.serverId, forKey: "lastDirectoryServerId")
                 Settings.shared.signedIn(user)
                 PlayerModel.shared.restoreState()
                 router.resetNavigation()
@@ -245,12 +249,17 @@ struct AccountView: View {
     /// `POST /auth/logout` revoca la sesión en el servidor; solo entonces se borra todo lo de la cuenta.
     private func logout() {
         Task {
-            do { try await API.shared.logout(); finishLogout() } catch { logoutFailed = true }
+            do {
+                try await API.shared.logout()
+                if profile.issuer != nil { await MusicDirectory.forget() }
+                finishLogout()
+            } catch { logoutFailed = true }
         }
     }
     private func finishLogout() {
         PlayerModel.shared.stop()
         LibraryStore.shared.signedOut()
+        DirectorySession.remove()
         Settings.shared.username = ""; Settings.shared.userId = ""
         dismiss(); router.sessionExpired = true
     }

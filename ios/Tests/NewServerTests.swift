@@ -77,6 +77,11 @@ struct NewServerTests {
         let limited = LuaMixBuilder.interleave([a, b], perQuery: 2, limit: 2)
         precondition(limited.map(\.id) == ["local:t_1", "local:t_2"])
 
+        let servers = try JSONDecoder().decode([DirectoryServer].self, from: Data(#"[{"serverId":"a","name":"Casa","origin":"https://a.test","relayRequired":true},{"serverId":"b","name":"Otra","origin":"https://b.test","relayRequired":false}]"#.utf8))
+        precondition(servers.count == 2 && servers[0].relayRequired == true)
+        precondition(MusicDirectory.preferredServer(from: servers)?.serverId == "b")
+        precondition(MusicDirectory.officialIssuer == "https://api.duomusic.net")
+
         let mix = LuaMix(id: "m1", prompt: prompted, title: LuaMixBuilder.title(prompted), queries: ["Song One"], tracks: a)
         let round = try JSONDecoder().decode(LuaMix.self, from: JSONEncoder().encode(mix))
         precondition(round == mix)
