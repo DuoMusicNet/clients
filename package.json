@@ -1,0 +1,12 @@
+{
+  "name": "duomusic-client-tests",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "playwright test --config site-tests/playwright.config.cjs",
+    "test:cast": "node --test services/cast/web.test.cjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1"
+  }
+}

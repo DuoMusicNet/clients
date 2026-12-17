@@ -1,0 +1,28 @@
+{
+  "tag_name": "v1.13.0",
+  "name": "DuoMusic Server 1.13.0",
+  "prerelease": false,
+  "draft": false,
+  "assets": [
+    {
+      "name": "DuoMusic-Server-1.13.0-linux-amd64.tar.gz",
+      "size": 8178056,
+      "sha256": "a589e9958ce4e412979c826e03d6b71db469d610be383e045195eee394de8073",
+      "browser_download_url": "https://duomusic.net/releases/server/DuoMusic-Server-1.13.0-linux-amd64.tar.gz",
+      "ed25519": "CG9J4BAiShcfNJ5wnX8zaBjUBS8C4LEXFxqLEspoCKco/Cp3wVOVztfi2Dox6OQCQ45Z2YzMytgNNuX9yytWBA=="
+    },
+    {
+      "name": "DuoMusic-Server-1.13.0-linux-arm64.tar.gz",
+      "size": 7600534,
+      "sha256": "e048de932d4d4693c6d0b853205b6720a92d4a9097d5c0b44776c9c91876ec29",
+      "browser_download_url": "https://duomusic.net/releases/server/DuoMusic-Server-1.13.0-linux-arm64.tar.gz",
+      "ed25519": "5oePIXa1g/cQ9v3UlHMJR3gfF+m+lH2JuVi6+soocJxlD4F2i2TuTXDz3wD+udb5vWNdXF4SyDyyNmMtrhuACA=="
+    },
+    {
+      "name": "SHA256SUMS",
+      "size": 216,
+      "sha256": "0c0ca43f7bce7f68f54916674c3e490cad136bb819e627744dc8c7e04fcd3a2f",
+      "browser_download_url": "https://duomusic.net/releases/server/SHA256SUMS"
+    }
+  ]
+}

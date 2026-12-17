@@ -1,0 +1,9 @@
+/Config/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+*.xcarchive/
+build*/
+dist*/
+*.dSYM/

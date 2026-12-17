@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0e0e14">
+  <title>API y complementos · DuoMusic</title>
+  <meta name="description" content="Crea complementos HTTP, conecta tu reproductor y consulta los contratos OpenAPI de música, cuentas y módulos de DuoMusic.">
+  <link rel="canonical" href="https://duomusic.net/desarrolladores">
+  <link rel="icon" href="/assets/duomusic-logo.png" type="image/png">
+  <link rel="stylesheet" href="/assets/api/guia.css">
+  <script defer src="/assets/api/guia.js"></script>
+</head>
+<body>
+  <header><nav aria-label="Principal">
+    <a class="brand" href="/"><img src="/assets/duomusic-logo.png" width="32" height="32" alt="">DuoMusic</a>
+    <div><a href="/server">Servidor</a><a href="/app">Abrir web</a></div>
+  </nav></header>
+  <main>
+    <div class="intro">
+      <div>
+        <span class="over">Desarrolladores</span>
+        <h1>API y complementos</h1>
+        <p>Conecta tu catálogo o crea un reproductor. El servidor de música entrega el audio y gestiona los permisos de cada biblioteca.</p>
+      </div>
+      <a href="#primer-modulo">Mi primer módulo <span aria-hidden="true">↓</span></a>
+    </div>
+    <section id="explorar" aria-label="Explorar la API">
+      <div class="bar">
+        <div class="tabs" role="group" aria-label="Contrato">
+          <button data-tab="modulos" aria-pressed="true">Módulos</button>
+          <button data-tab="musica" aria-pressed="false">Música</button>
+          <button data-tab="cuentas" aria-pressed="false">Cuentas</button>
+        </div>
+        <a id="raw" href="/assets/api/module-openapi.json" download>OpenAPI <span id="version"></span> <span aria-hidden="true">↓</span></a>
+      </div>
+      <p id="context">El nodo llama a tu complemento con un token independiente.</p>
+      <div class="explorer">
+        <div class="sidebar">
+          <label for="filter">Buscar una ruta</label>
+          <input type="search" id="filter" placeholder="Ej. search, audio, Jam…" autocomplete="off" spellcheck="false">
+          <small id="count" role="status">Cargando rutas…</small>
+          <div id="paths"></div>
+        </div>
+        <article id="details" aria-label="Detalle de la ruta" tabindex="-1">
+          <p>Selecciona una operación para ver su contrato.</p>
+        </article>
+      </div>
+    </section>
+    <section class="guide" id="primer-modulo">
+      <div><span class="over">Módulos HTTP</span><h2>Tu primer catálogo</h2>
+        <p>Tu servicio puede estar escrito en cualquier lenguaje. El núcleo añade <code>/module/v1</code> al origen que registres y comprueba el manifiesto antes de conectarlo.</p>
+        <ol>
+          <li>Ejecuta tu servicio con un token privado. Valídalo en la cabecera <code>Authorization</code> de cada petición.</li>
+          <li>Declara únicamente las funciones implementadas. Usa identificadores locales estables, por ejemplo <code>t_001</code> para una canción.</li>
+          <li>Añade el origen exacto a <code>ADDON_ORIGINS</code> del nodo. Usa HTTPS si el servicio está en otro equipo.</li>
+          <li>Abre <strong>Gestionar → Complementos</strong>. Introduce el origen sin ruta y la misma clave. Pulsa <strong>Comprobar conexión</strong>.</li>
+        </ol>
+      </div>
+      <div class="sample"><div class="row"><strong>Manifiesto mínimo</strong><button data-copy="example">Copiar</button></div>
+      <code class="request">GET /module/v1</code>
+      <pre id="example">{
+  "apiVersion": 1,
+  "name": "Mi catálogo",
+  "capabilities": {
+    "browse": true,
+    "search": true,
+    "artwork": false,
+    "audio": false,
+    "lyrics": false,
+    "download": false
+  }
+}</pre>
+      <p>En la búsqueda devuelve <code>tracks</code>, <code>albums</code>, <code>artists</code> y <code>playlists</code>. El nodo añade el prefijo del módulo a los identificadores.</p></div>
+    </section>
+    <section class="guide" id="sdk">
+      <div>
+        <span class="over">Node.js · SDK y ejemplo</span>
+        <h2>Prueba el módulo Estudio</h2>
+        <p>Genera cuatro notas en estéreo y ofrece una playlist, créditos, letra sincronizada y una traducción al inglés. Funciona en local sin instalar dependencias adicionales.</p>
+        <p>El ZIP incluye el SDK, los tipos de TypeScript, la guía y el contrato de módulos. Usa Node.js 22.13 o posterior para el complemento.</p>
+        <p><a class="sdk-link" href="/assets/api/duomusic-sdk-node.zip" download>Descargar SDK para Node.js ↓</a></p>
+      </div>
+      <div class="sample">
+        <div class="row"><strong>Desde la carpeta DuoMusic-SDK</strong><button data-copy="studio-start">Copiar</button></div>
+        <pre id="studio-start">umask 077
+mkdir -p secrets
+test -s secrets/demo-module.token ||
+  openssl rand -hex 32 &gt; secrets/demo-module.token
+node examples/studio/server.js</pre>
+        <p>Registra <code>http://127.0.0.1:4100</code> si el nodo está en el mismo equipo. Revisa las funciones opcionales en <strong>Gestionar → Solicitudes</strong>.</p>
+      </div>
+    </section>
+    <section class="guide" id="comunidad">
+      <div><span class="over">Playlists públicas</span><h2>Una lista, varias bibliotecas</h2>
+        <p>Abre la playlist en el directorio con una cuenta de DuoMusic. Envía las referencias musicales al nodo del oyente. Se conservan el orden y las repeticiones.</p>
+        <p>Elige una coincidencia segura o pide que revisen las posibles ediciones. El enlace a la playlist no concede acceso a ningún servidor.</p>
+      </div>
+      <div class="sample">
+        <div class="row"><strong>Buscar versiones locales</strong><button data-copy="sample-resolve">Copiar</button></div>
+        <code class="request">POST /api/v1/catalog/resolve</code>
+        <pre id="sample-resolve">{
+  "modules": false,
+  "tracks": [{
+    "title": "Cuatro notas",
+    "artist": "Estudio DuoMusic",
+    "duration": 4
+  }]
+}</pre>
+        <p>Activa <code>modules</code> solo cuando el oyente elija consultar sus complementos. Para buscar en Estudio usa <code>true</code>.</p>
+      </div>
+    </section>
+    <section class="guide" id="jam">
+      <div><span class="over">Connect · WebSocket</span><h2>Una cola compartida</h2>
+        <p>Conecta al servidor de música por <code>/api/v1/connect</code> con la sesión de la biblioteca. Usa el rol <code>both</code> y declara <code>jam</code> en las capacidades.</p>
+        <p>Envía <code>create</code> para empezar una Jam. El anfitrión elige entre <code>speaker</code> para una sola salida y <code>together</code> para escuchar en varios equipos. Quien se une necesita acceso al mismo servidor y permiso de Connect.</p>
+        <p>Conserva la última cola si el evento no incluye una nueva. Ajusta la posición con el reloj del servidor y no abras el audio cuando la salida sea otro dispositivo.</p>
+        <button id="protocol">Ver mensajes de Jam ↑</button>
+      </div>
+      <div class="sample">
+        <div class="row"><strong>Crear una sala en pausa</strong><button data-copy="jam-example">Copiar</button></div>
+        <code class="request">WebSocket · después de ready</code>
+        <pre id="jam-example">{
+  "type": "jam",
+  "action": "create",
+  "mode": "speaker",
+  "openControls": false,
+  "queue": [],
+  "index": 0,
+  "playing": false
+}</pre>
+        <p>El anfitrión recibe un código privado. Los invitados pueden añadir canciones. No publiques los códigos, los tokens ni las claves de sesión.</p>
+      </div>
+    </section>
+  </main>
+  <footer><span>DuoMusic</span><a href="/">Inicio</a><a href="/server">Instalar servidor</a></footer>
+</body></html>

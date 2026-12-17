@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Descargar DuoMusic Server para Linux</title>
+  <meta name="description" content="Instala DuoMusic Server en tu equipo Linux. Configura tu biblioteca por consola o API y elige si quieres vincular una cuenta.">
+  <meta name="theme-color" content="#101016">
+  <meta name="color-scheme" content="dark">
+  <meta property="og:title" content="Descargar DuoMusic Server para Linux">
+  <meta property="og:description" content="Instala DuoMusic Server en tu equipo Linux. Configura tu biblioteca por consola o API y elige si quieres vincular una cuenta.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://duomusic.net/assets/duo/marea.webp">
+  <link rel="icon" href="/assets/duomusic-logo.png" type="image/png">
+  <link rel="canonical" href="https://duomusic.net/server/es">
+  <link rel="preload" href="/assets/sora.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/duo/site.css?v=3">
+  <script defer src="/assets/duo/site.js?v=2"></script>
+  <link rel="alternate" hreflang="es" href="https://duomusic.net/server/es"><link rel="alternate" hreflang="en" href="https://duomusic.net/server/en">
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="go" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.02M7 17.5h.02M14 6.5h3M14 17.5h3"/></symbol>
+    <symbol id="devices" viewBox="0 0 24 24"><rect x="2" y="3" width="17" height="13" rx="2"/><rect x="14" y="9" width="8" height="12" rx="1.8" class="cutout"/><path d="M6 21h5m-2.5-5v5M17.5 18.5h1"/></symbol>
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-16v20m4-15v10m4-13v16m4-10v4"/></symbol>
+    <symbol id="heart" viewBox="0 0 24 24"><path d="M20.5 4.9a5.6 5.6 0 0 0-7.9 0l-.6.7-.7-.7a5.6 5.6 0 1 0-7.9 8l8.6 8.2 8.5-8.2a5.6 5.6 0 0 0 0-8Z"/></symbol>
+    <symbol id="people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m1-17a4 4 0 0 1 0 8m5 9v-2a5 5 0 0 0-3.5-4.8"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v2"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4a1.4 1.4 0 0 1 2.2-1.2l12.5 8a1.4 1.4 0 0 1 0 2.4l-12.5 8A1.4 1.4 0 0 1 6 20z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><rect x="5" y="3" width="5" height="18" rx="1.4"/><rect x="14" y="3" width="5" height="18" rx="1.4"/></symbol>
+    <symbol id="skip" viewBox="0 0 24 24"><path d="M4 5a1 1 0 0 1 1.55-.84L16 11.1a1.1 1.1 0 0 1 0 1.8L5.55 19.84A1 1 0 0 1 4 19z"/><rect x="17" y="4" width="3" height="16" rx="1.2"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></symbol>
+  </svg>
+  <a class="skip" href="#contenido">Ir al contenido</a>
+  <header class="mast wrap">
+    <a class="wordmark" href="/" aria-label="DuoMusic, inicio"><img src="/assets/duomusic-logo.png" width="38" height="38" alt="">DuoMusic</a>
+    <nav id="navigation" aria-label="Principal">
+      <a href="/#experiencia">Cómo funciona</a>
+      <a href="/server" aria-current="page">Servidor</a>
+      <a href="/downloads">Aplicaciones</a>
+      <a href="/#preguntas">Preguntas</a>
+    </nav>
+    <div class="mast-actions"><a class="entry" href="/app">Iniciar sesión <svg class="i" aria-hidden="true"><use href="#out"/></svg></a>
+    <button class="menu" hidden aria-label="Abrir menú" aria-expanded="false" aria-controls="navigation"><svg class="i" aria-hidden="true"><use href="#menu"/></svg></button></div>
+  </header>
+
+  <main id="contenido">
+
+    <section class="subhero wrap">
+      <div>
+        <div class="supra"><p class="overline">DuoMusic Server · v1.13.0</p><a href="/server/en" lang="en" hreflang="en">English</a></div>
+        <h1>Tu música.<br><span>En tu servidor.</span></h1>
+        <p>Instala DuoMusic Server en tu equipo Linux. Configura tu biblioteca por consola o API y elige si quieres vincular una cuenta.</p>
+        <div class="actions"><a class="btn primary" href="#linux"><svg class="i" aria-hidden="true"><use href="#down"/></svg>Descargar para Linux</a>
+          <a class="textlink" href="#install">Guía de instalación <svg class="i" aria-hidden="true"><use href="#go"/></svg></a></div>
+      </div>
+      <div class="subart" aria-hidden="true">
+        <div class="aura"></div>
+        <div class="rack">
+          <div><svg class="i" aria-hidden="true"><use href="#wave"/></svg> DuoMusic <i></i><span></span></div>
+          <div><svg class="i" aria-hidden="true"><use href="#server"/></svg> Biblioteca <i></i><span></span></div>
+          <div><svg class="i" aria-hidden="true"><use href="#devices"/></svg> Connect <i></i><span></span></div>
+        </div>
+      </div>
+    </section>
+    <section class="distribution wrap" id="linux">
+      <h2>Elige tu procesador.</h2>
+      <p>Para identificarlo, ejecuta <code>uname -m</code> en el servidor. Elige x86-64 si ves <code>x86_64</code> y ARM64 si aparece <code>aarch64</code> o <code>arm64</code>.</p>
+      <div class="two-up">
+        <article class="package" id="amd64">
+          <div class="pkg-line"><h3>Linux x86-64</h3><span>8,2 MB · .tar.gz</span></div>
+          <p>Para la mayoría de los ordenadores con procesador Intel o AMD.</p>
+          <div class="actions"><a class="btn secondary" href="/releases/server/DuoMusic-Server-1.13.0-linux-amd64.tar.gz" download><svg class="i" aria-hidden="true"><use href="#down"/></svg>Descargar x86-64</a></div>
+          <details class="hash"><summary>SHA-256</summary><code>a589e9958ce4e412979c826e03d6b71db469d610be383e045195eee394de8073</code></details>
+        </article>
+        <article class="package" id="arm64">
+          <div class="pkg-line"><h3>Linux ARM64</h3><span>7,6 MB · .tar.gz</span></div>
+          <p>Para Raspberry Pi con Linux de 64 bits y otros equipos con chip ARM64.</p>
+          <div class="actions"><a class="btn secondary" href="/releases/server/DuoMusic-Server-1.13.0-linux-arm64.tar.gz" download><svg class="i" aria-hidden="true"><use href="#down"/></svg>Descargar ARM64</a></div>
+          <details class="hash"><summary>SHA-256</summary><code>e048de932d4d4693c6d0b853205b6720a92d4a9097d5c0b44776c9c91876ec29</code></details>
+        </article>
+      </div>
+      <p class="extra">DuoMusic Server admite playlists de comunidad, búsqueda en tus bibliotecas y solicitudes de canciones. Los instaladores llevan firma Ed25519. Para confirmar futuras actualizaciones desde la web, activa la opción en el nodo con <code>sudo duomusic actualizaciones</code>.</p>
+      <div class="more"><a href="/releases/server/SHA256SUMS" download="SHA256SUMS">Descargar archivo de verificación (SHA256SUMS)</a></div>
+    </section>
+    <section class="instructions columns wrap" id="install">
+      <div>
+        <p class="overline">Primeros pasos</p><h2>Instala tu servidor.</h2>
+        <p>Necesitas Linux con systemd, Python 3.10 o posterior, FFmpeg y FFprobe. Estos comandos están pensados para Debian y Ubuntu.</p>
+        <p class="extra">El paquete viene sin música, cuentas ni complementos. Puedes utilizarlo solo en tu red o vincularlo a una cuenta de DuoMusic.</p>
+      </div>
+      <div class="manual">
+        <section>
+          <h3>1. Verifica el archivo e instala</h3>
+          <p>Guarda el paquete y <a href="/releases/server/SHA256SUMS" download="SHA256SUMS">SHA256SUMS</a> en una carpeta nueva. Abre una terminal en esa carpeta y usa los comandos de tu procesador.</p>
+          <details class="commands" open>
+            <summary>Linux x86-64</summary>
+            <pre><code>grep -F '  DuoMusic-Server-1.13.0-linux-amd64.tar.gz' SHA256SUMS | sha256sum -c - &amp;&amp;
+tar -xzf DuoMusic-Server-1.13.0-linux-amd64.tar.gz &amp;&amp;
+cd DuoMusic-Server-1.13.0-linux-amd64 &amp;&amp;
+sha256sum -c SHA256SUMS &amp;&amp;
+sudo apt install ffmpeg python3 ca-certificates &amp;&amp;
+sudo bash instalar.sh</code></pre>
+          </details>
+          <details class="commands">
+            <summary>Linux ARM64</summary>
+            <pre><code>grep -F '  DuoMusic-Server-1.13.0-linux-arm64.tar.gz' SHA256SUMS | sha256sum -c - &amp;&amp;
+tar -xzf DuoMusic-Server-1.13.0-linux-arm64.tar.gz &amp;&amp;
+cd DuoMusic-Server-1.13.0-linux-arm64 &amp;&amp;
+sha256sum -c SHA256SUMS &amp;&amp;
+sudo apt install ffmpeg python3 ca-certificates &amp;&amp;
+sudo bash instalar.sh</code></pre>
+          </details>
+        </section>
+        <section><h3>2. Sigue el asistente</h3>
+          <p>Pulsa Intro para elegir la primera opción y crea una contraseña para <code>admin</code>. Es la cuenta local de tu servidor. Si ya lo instalaste o has cerrado el asistente, vuelve a la terminal del servidor y ejecuta</p>
+          <pre><code>sudo duomusic</code></pre>
+          <p>Abre el enlace que verás en la terminal. Entra en tu cuenta de DuoMusic o <a href="/registro">crea una</a> y pulsa <strong>Aprobar vínculo</strong>. Vuelve a la terminal y escribe <code>s</code> si aparece tu usuario. Acepta la pasarela si quieres escuchar desde la web.</p>
+          <p>Si prefieres copiar el código, utiliza el de 12 caracteres en <a href="https://web.duomusic.net/servers">Mis servidores</a>. Caduca en cinco minutos. Para gestionar el nodo sin cuenta general ejecuta <code>sudo duomusic local</code>.</p>
+        </section>
+        <section><h3>3. Añade tus discos</h3>
+          <p>Entra en <a href="https://web.duomusic.net/libraries">Bibliotecas</a> con la cuenta propietaria y pulsa <strong>Subir música</strong>. Si prefieres organizar tus discos por separado, pulsa <strong>Añadir biblioteca</strong>. Los archivos existentes se conservan.</p>
+          <p>Si actualizas desde una versión anterior con las carpetas predeterminadas, usa <code>sudo bash instalar.sh --bibliotecas</code> para habilitar las subidas. También puedes copiar música directamente a <code>/srv/duomusic-node/music</code>.</p>
+        </section>
+        <section><h3>4. Empieza a escuchar</h3>
+          <p>Inicia sesión en <a href="https://web.duomusic.net/">DuoMusic</a>. Si solo tienes un servidor, se selecciona automáticamente. Si tienes varios, elige uno en <a href="https://web.duomusic.net/servers">Mis servidores</a>. Puedes ver la reproducción en <a href="https://web.duomusic.net/dashboard">Actividad</a>. Si prefieres usar solo el equipo local, entra en <code>http://127.0.0.1:3000</code> con tu cuenta local. Mantén privados los puertos 3000 y 3101.</p>
+          <p>En <strong>Gestionar → Reproducción</strong> puedes permitir varias escuchas simultáneas para todos o para personas concretas. Por defecto, Connect mantiene una sola reproducción por cuenta y servidor.</p>
+          <p>Activa el conector HTTPS del nodo para usar la ruta directa. Si no está disponible, tú decides si quieres usar la pasarela de DuoMusic. La pasarela procesa el audio que retransmite. Consulta <code>LEEME.md</code> para configurar el puerto TCP 32443 y el certificado.</p>
+        </section>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><a class="wordmark" href="/"><img src="/assets/duomusic-logo.png" alt="" width="30" height="30">DuoMusic</a>
+    <nav aria-label="Más información"><a href="/app">Mi cuenta</a><a href="/directo">Conectar por URL</a><a href="/server">Servidor</a><a href="/downloads">Aplicaciones</a><a href="https://github.com/DuoMusicNet/server">GitHub</a></nav>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,63 @@
+name: DuoMusic
+options:
+  bundleIdPrefix: net.duomusic
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+configs:
+  Debug: debug
+  Release: release
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "2.6.0"
+    CURRENT_PROJECT_VERSION: "79"
+    CODE_SIGN_STYLE: Automatic
+targets:
+  DuoMusic:
+    type: application
+    platform: iOS
+    sources:
+      - path: DuoMusic
+    info:
+      path: Config/Info.plist
+      properties:
+        NSLocalNetworkUsageDescription: "DuoMusic necesita acceder al servidor de música que elijas en tu red local."
+        UIBackgroundModes: [audio, processing]
+        BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).playlist-sync"]
+        # ProMotion: sin esta clave, en iPhone las animaciones propias (SwiftUI, Core Animation, CADisplayLink) se limitan a 60 Hz;
+        # el desplazamiento del sistema ya iba a 120
+        CADisableMinimumFrameDurationOnPhone: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.duomusic.app.community
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: DuoMusic
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait"
+        INFOPLIST_KEY_UIRequiresFullScreen: YES      # sin multitarea: si no, iPadOS exige todas las orientaciones
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.music
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG PRIVATE_PREVIEW"
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) PRIVATE_PREVIEW"
+    scheme:
+      testTargets: [DuoMusicUITests]
+  DuoMusicUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: DuoMusic
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.duomusic.app.community.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: DuoMusic

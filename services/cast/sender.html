@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DuoMusic · Prueba privada de Cast</title><link rel="stylesheet" href="/style.css">
+<main>
+<header>DuoMusic <span>Prueba privada</span></header>
+<h1>Escuchar en la tele</h1>
+<p>Usa una cuenta de prueba del nodo de música. Elige un receptor registrado antes de buscar una canción.</p>
+<form id="pair"><label for="pin">Código de la terminal</label>
+<input id="pin" type="password" autocomplete="off" maxlength="24" required>
+<button>Vincular</button></form>
+<section id="panel" hidden>
+<button id="connect" disabled>Elegir dispositivo</button>
+<form id="search"><label for="query">Buscar en el servidor</label>
+<input id="query" type="search" maxlength="100" required><button>Buscar</button></form>
+<button id="disconnect" hidden>Detener y desconectar</button>
+<ul id="results"></ul>
+</section>
+<p id="status" role="status">El código caduca en cinco minutos.</p>
+</main><script src="/sender.js"></script></html>

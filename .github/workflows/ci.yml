@@ -1,0 +1,108 @@
+name: Client CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clients-check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Verify wrapper
+        working-directory: android
+        run: echo '498495120a03b9a6ab5d155f5de3c8f0d986a449153702fb80fc80e134484f17  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+      - name: Build and test a local debug app
+        working-directory: android
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;34.0.0"
+          ./gradlew --no-daemon --max-workers=3 testDebugUnitTest assembleDebug lintDebug
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the Swift models and create the projects
+        run: |
+          for test in Tests/test-*.sh; do bash "$test"; done
+          curl --fail --location --retry 3 'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip' -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -c -a 256
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/xcodegen/bin/xcodegen" generate --spec project.yml
+          "$RUNNER_TEMP/tools/xcodegen/bin/xcodegen" generate --spec project-carplay.yml
+      - name: Build without an Apple signing identity
+        run: |
+          for project in DuoMusic DuoMusicCarPlay; do
+            xcodebuild -quiet -project "$project.xcodeproj" -scheme DuoMusic \
+              -destination 'generic/platform=iOS Simulator' -configuration Debug \
+              -derivedDataPath "$RUNNER_TEMP/$project" CODE_SIGNING_ALLOWED=NO build
+          done
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DUOMUSIC_NO_KEYCHAIN: "1"
+      DUOMUSIC_PRIVATE_PREVIEW: "1"
+      DUOMUSIC_DATA_DIR: ${{ github.workspace }}/.generated/test-data
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audio and system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libdbus-1-dev libudev-dev
+      - name: Compile the client and run isolated tests
+        working-directory: desktop
+        run: |
+          cargo check --locked --all-targets
+          cargo test --locked --lib
+
+  website:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Website and private integration samples
+        run: |
+          npm ci --ignore-scripts
+          ./node_modules/.bin/playwright install --with-deps chromium
+          npm test
+          npm run test:cast
+          python3 -m unittest discover -s services/scrobble -p 'test_*.py'

@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://duomusic.net/sitemap.xml

@@ -1,0 +1,26 @@
+# Optional CarPlay project. Requires a matching provisioning profile.
+include:
+  - project.yml
+name: DuoMusicCarPlay
+targets:
+  DuoMusic:
+    info:
+      path: Config/CarPlayInfo.plist
+      properties:
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+          UISceneConfigurations:
+            CPTemplateApplicationSceneSessionRoleApplication:
+              - UISceneClassName: CPTemplateApplicationScene
+                UISceneConfigurationName: DuoMusicAudio
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).CarPlayScene
+    entitlements:
+      path: Config/CarPlay.entitlements
+      properties:
+        com.apple.developer.carplay-audio: true
+    settings:
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) DEBUG PRIVATE_CARPLAY PRIVATE_PREVIEW
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) PRIVATE_CARPLAY PRIVATE_PREVIEW
