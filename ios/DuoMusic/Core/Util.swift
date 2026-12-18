@@ -6,7 +6,14 @@ import SwiftUI
 /// necesario (Amazon: `._SL<px>_`, Deezer: `<px>x<px>`, Apple: `<px>x<px>bb`). px <= 0 = original.
 func thumbURL(_ url: String, px: Int) -> String {
     let profile = API.shared.profile
-    if profile.standalone { return profile.artwork(url)?.absoluteString ?? "" }
+    if profile.standalone {
+        if let own = profile.artwork(url) { return own.absoluteString }
+        // Imágenes públicas externas (p. ej. retratos de artistas de Amazon guardados en una biblioteca antigua):
+        // se cargan directamente, sin credenciales. El token solo se envía al servidor.
+        if let link = URL(string: url), link.scheme == "https", let host = link.host,
+           host != URL(string: profile.origin)?.host { return link.absoluteString }
+        return ""
+    }
     // Algunas portadas del catálogo (p. ej. playlists de artista) llegan como ruta del servidor, sin origen: la web las resuelve
     // contra el suyo; aquí, contra el multimedia (públicas, también se sirven en el de la API)
     if url.hasPrefix("/") { return thumbURL(API.mediaOrigin + url, px: px) }

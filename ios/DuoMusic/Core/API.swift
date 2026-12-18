@@ -929,8 +929,12 @@ final class API: @unchecked Sendable {
     /// `layout=2`: con el índice `sidx` tras el init. Con él `HLSLoader` genera la lista HLS y, por la vía directa, AVFoundation
     /// conoce la duración sin recorrer el fichero.
     func audioURL(id: String, quality: String, spatial: String?) -> URL {
-        if profile.access.transcode == false || (profile.standalone && quality == "original") {
+        if profile.access.transcode == false {
             return URL(string: "\(Self.mediaOrigin)/api/v1/audio/\(seg(id))?format=original&quality=original")!
+        }
+        if profile.standalone && quality == "original" {
+            // Original sin transcode; si se pide espacial se pasa como opción de presentación (los módulos que lo soportan lo entregan).
+            return URL(string: "\(Self.mediaOrigin)/api/v1/audio/\(seg(id))?format=original&quality=original" + (spatial.map { "&spatial=\($0)" } ?? ""))!
         }
         return URL(string: "\(Self.mediaOrigin)/api/v1/audio/\(seg(id))?quality=\(quality)" + (spatial.map { "&spatial=\($0)" } ?? "") + "&layout=2")!
     }

@@ -204,11 +204,6 @@ private struct ArtistContent: View {
                 VStack(spacing: 0) {
                     hero
                     header(a).padding(.top, -128)
-                    if API.shared.profile.issuer != nil {
-                        NavigationLink {CommunityView(artist:a.name)} label: {
-                            Label("Perfil de comunidad",systemImage:"person.2")
-                        }.buttonStyle(.bordered)
-                    }
                 }
                 if !d.tracks.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
@@ -236,6 +231,14 @@ private struct ArtistContent: View {
                 if !playlists.isEmpty {
                     ShelfView(title: "Playlists del artista") { ForEach(playlists) { PlaylistCard(playlist: $0, size: 140) } }
                         .transition(.opacity)
+                }
+                if API.shared.profile.issuer != nil {
+                    NavigationLink { CommunityView(artist: a.name) } label: {
+                        Label("Perfil de comunidad", systemImage: "person.2")
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
             }
             .padding(.bottom, 32)

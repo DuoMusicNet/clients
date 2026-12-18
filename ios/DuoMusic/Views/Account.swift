@@ -31,17 +31,17 @@ struct AccountView: View {
                         Text(s.username.isEmpty ? "Duomusic" : s.username).font(.title3.weight(.semibold))
                     }.padding(.vertical, 4)
                     // Si la cuenta tiene varios servidores, se elige aquí; con uno solo no hace falta selector.
+                    // En Cuenta nunca se muestra la URL completa del servidor.
                     if let list = servers, list.count > 1 {
                         ForEach(list) { server in
                             Button { switchServer(server) } label: {
                                 HStack(alignment: .center, spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(server.name)
-                                            .foregroundStyle(server.serverId == profile.serverId ? Color.accentColor : Color.primary)
-                                        Text(server.relayRequired == true ? "Pasarela desconectada" : server.origin)
-                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                    }
+                                    Text(server.name)
+                                        .foregroundStyle(server.serverId == profile.serverId ? Color.accentColor : Color.primary)
                                     Spacer(minLength: 0)
+                                    if server.relayRequired == true {
+                                        Text("No disponible").font(.caption).foregroundStyle(.secondary)
+                                    }
                                     if server.serverId == profile.serverId {
                                         Image(systemName: "checkmark").font(.footnote.weight(.bold)).foregroundStyle(Color.accentColor)
                                     }
@@ -50,7 +50,7 @@ struct AccountView: View {
                             .disabled(switching || server.relayRequired == true || server.serverId == profile.serverId)
                         }
                     } else {
-                        LabeledContent(profile.name, value: profile.origin)
+                        LabeledContent("Servidor", value: profile.name)
                     }
                     if switching { ProgressView() }
                     if let switchError { Text(switchError).font(.footnote).foregroundStyle(.red) }
@@ -64,8 +64,9 @@ struct AccountView: View {
                         Picker("Calidad con Wi‑Fi", selection: $s.qualityWifi) { ForEach(Settings.qualities, id: \.id) { Text($0.label).tag($0.id) } }
                         Picker("Calidad con datos móviles", selection: $s.qualityMobile) { ForEach(Settings.qualities, id: \.id) { Text($0.label).tag($0.id) } }
                     }
+                    // El servidor nuevo acepta el parámetro `spatial` (los módulos que lo soportan entregan Dolby Atmos).
+                    Toggle("Dolby Atmos", isOn: $s.spatial)
                     if !profile.standalone {
-                        Toggle("Dolby Atmos", isOn: $s.spatial)
                         Toggle("Reproducción automática", isOn: $s.autoplay)
                     }
                     Toggle("Mostrar etiqueta de calidad", isOn: $s.showQualityLabel)

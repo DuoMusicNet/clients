@@ -27,11 +27,14 @@ final class ImageStore: @unchecked Sendable {
                 let profile = API.shared.profile
                 let transport: URLSession?
                 if profile.standalone {
-                    guard profile.artwork(url.absoluteString) == url else {
+                    if let own = profile.artwork(url.absoluteString), own == url {
+                        transport = try? API.shared.protectedSession(for: url)
+                    } else if url.scheme == "https", let host = url.host, host != URL(string: profile.origin)?.host {
+                        transport = URLSession.shared      // imagen pública externa: nunca lleva el token
+                    } else {
                         lock.withLock { _ = inflight.removeValue(forKey: k as String) }
                         return nil
                     }
-                    transport = try? API.shared.protectedSession(for: url)
                 } else { transport = URLSession.shared }
                 if let transport, let (data, resp) = try? await transport.data(from: url), (resp as? HTTPURLResponse)?.statusCode == 200 {
                     img = Self.downsample(data, maxPixel: px)

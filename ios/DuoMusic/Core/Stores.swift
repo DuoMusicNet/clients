@@ -85,7 +85,7 @@ final class Settings {
     /// Nivel de Dolby Atmos según la calidad elegida para la red activa (`nil` = sin espacial). Si la pista no tiene ese nivel,
     /// el servidor da el más cercano y, a igual distancia, el superior (medio → alto; bajo → medio → alto).
     func currentSpatial() -> String? {
-        guard !API.shared.profile.standalone, spatial else { return nil }
+        guard spatial else { return nil }
         return ["original": "high", "320": "medium", "192": "low", "128": "low"][currentQuality()] ?? "1"
     }
     /// Resumen para el registro: «320», «original + Atmos alto»…
