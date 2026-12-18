@@ -481,7 +481,7 @@ struct SeekBar: View {
                     HStack(spacing: 6) {
                         if Settings.shared.showQualityLabel, let info = player.streamInfo { qualityChip(info) }
                         if player.streamInfo?.atmos == true {
-                            SpatialLabel().frame(height: 12)
+                            DolbyLogo().frame(height: 12)
                                 // El wordmark queda ópticamente un punto por encima del texto de la etiqueta.
                                 .offset(y: 1.5)
                                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
@@ -654,7 +654,7 @@ struct CoverBlock: View {
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 12)      // a tamaño completo también en pausa (Vitrine)
                     .id(t.map(MotionIndex.albumKey))       // mismo álbum (misma carátula y bucle): no se rehace al cambiar de pista
                     .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.96)), removal: .opacity))
-                SpatialLabel().frame(height: 12)
+                DolbyLogo().frame(height: 12)
                     .opacity(atmos ? 1 : 0)
                     .scaleEffect(atmos ? 1 : 0.94, anchor: .top)
                     .animation(.easeInOut(duration: 0.28), value: atmos)
@@ -666,13 +666,26 @@ struct CoverBlock: View {
     }
 }
 
-/// A format label, rendered using the system font.
-struct SpatialLabel: View {
+/// Logo oficial «Dolby Atmos» (SVG vectorial en blanco) con un glow suave detrás, como en la app anterior.
+struct DolbyLogo: View {
     var body: some View {
-        Text("Dolby Atmos")
-            .font(.system(size: 10, weight: .semibold))
+        Image("DolbyAtmos")
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
             .foregroundStyle(.white)
-            .lineLimit(1)
+            .background {
+                Image("DolbyAtmos")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.white)
+                    .scaleEffect(1.06)
+                    .blur(radius: 5)
+                    .opacity(0.5)
+            }
+            .shadow(color: .white.opacity(0.24), radius: 3)
+            .accessibilityLabel("Dolby Atmos")
     }
 }
 
