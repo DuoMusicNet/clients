@@ -334,8 +334,15 @@ struct PlayActions: View {
         HStack(spacing: 12) {
             action("Reproducir", "play.fill") { PlayerModel.shared.play(tracks, at: 0, from: from, route: route) }
             action("Aleatorio", "shuffle") { PlayerModel.shared.playShuffled(tracks, from: from, route: route) }
-            if tracks.contains(where: { OfflineCopies.shared.canDownload($0.id) }) {
-                Button { saveOffline(tracks) } label: {
+            if OfflineCopies.shared.enabled, !tracks.isEmpty {
+                Button {
+                    let allowed = tracks.filter { OfflineCopies.shared.canDownload($0.id) }
+                    guard !allowed.isEmpty else {
+                        Toast.shared.show("No hay canciones descargables en este servidor", symbol: "arrow.down.circle")
+                        return
+                    }
+                    saveOffline(allowed)
+                } label: {
                     Image(systemName: "arrow.down.circle.fill").font(.title2).frame(width: 46, height: 46)
                 }.accessibilityLabel("Descargar lista")
             }
@@ -414,6 +421,20 @@ struct AlbumMenu: View {
         Divider()
         Button(lib.hasAlbum(album.id) ? "Quitar de la biblioteca" : "Añadir a la biblioteca", systemImage: lib.hasAlbum(album.id) ? "minus" : "plus") {
             lib.toggleAlbum(album); Toast.shared.show(lib.hasAlbum(album.id) ? "Añadido a la biblioteca" : "Quitado de la biblioteca", symbol: "checkmark")
+        }
+        if OfflineCopies.shared.enabled {
+            Button("Descargar", systemImage: "arrow.down.circle") {
+                Task { @MainActor in
+                    guard let a = try? await API.shared.album(album.id) else {
+                        Toast.shared.show("No se pudo cargar el álbum", symbol: "wifi.exclamationmark"); return
+                    }
+                    let allowed = a.enriched.filter { OfflineCopies.shared.canDownload($0.id) }
+                    guard !allowed.isEmpty else {
+                        Toast.shared.show("No hay canciones descargables en este servidor", symbol: "arrow.down.circle"); return
+                    }
+                    saveOffline(allowed)
+                }
+            }
         }
         if !album.artistId.isEmpty { Button("Ir al artista", systemImage: "music.mic") { Router.shared.push(.artist(album.artistId)) } }
     }
