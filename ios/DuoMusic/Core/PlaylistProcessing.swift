@@ -79,19 +79,26 @@ enum PlaylistProcessing {
         for list in copies.lists {
             guard current(),copies.background else{return false}
             do {
-                let name:String, songs:[Track]
+                let name:String, songs:[Track], cover:String?
                 if list.id=="liked" {
                     guard let doc=try await api.library(rev:nil) else{complete=false;continue}
                     name=list.title
                     songs=doc.favorites.map(\.track)
-                }else {
+                    cover=doc.favorites.first?.track.coverUrl
+                }else if list.id.hasPrefix("u") {
                     let result=try await api.libraryPlaylist(list.id)
                     guard result.playlist.id==list.id else{complete=false;continue}
                     name=result.playlist.name
                     songs=result.playlist.tracks.map(\.track)
+                    cover=list.cover ?? songs.first?.coverUrl
+                }else{
+                    let result=try await api.playlist(list.id, force:true)
+                    name=result.title
+                    songs=result.tracks
+                    cover=result.coverUrl.isEmpty ? list.cover : result.coverUrl
                 }
                 guard current(),copies.background else{return false}
-                if copies.lists.contains(list) {copies.pin(list.id,title:name,tracks:songs,manual:false)}
+                if copies.lists.contains(list) {copies.pin(list.id,title:name,tracks:songs,manual:false,cover:cover)}
             } catch {complete=false}
         }
         guard current() else{return false}

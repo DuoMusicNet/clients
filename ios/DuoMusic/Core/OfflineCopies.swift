@@ -25,7 +25,12 @@ struct OfflineList:Codable,Identifiable,Equatable {
     let id:String
     let title:String
     let ids:[String]
-    let quality:String
+    var quality:String
+    var cover:String?
+
+    init(id: String, title: String, ids: [String], quality: String, cover: String? = nil) {
+        self.id = id; self.title = title; self.ids = ids; self.quality = quality; self.cover = cover
+    }
 }
 @MainActor @Observable
 final class OfflineCopies {
@@ -64,22 +69,31 @@ final class OfflineCopies {
         persistLists()
         if lists.isEmpty && background {allowBackground(false)}
     }
-    func pin(_ id:String,title:String,tracks:[Track],manual:Bool=true){
+    func pin(_ id:String,title:String,tracks:[Track],manual:Bool=true,cover:String?=nil){
         guard enabled,!owner.isEmpty else{return}
         let current=lists.first{$0.id==id}
         let desired=tracks.filter{canDownload($0.id)}
-        let entry=OfflineList(id:id,title:title,ids:desired.map{$0.id},quality:current?.quality ?? quality)
+        let chosen = manual ? quality : (current?.quality ?? quality)
+        let entry=OfflineList(id:id,title:title,ids:desired.map{$0.id},quality:normalizedQuality(chosen),
+                              cover: cover?.isEmpty == false ? cover : (current?.cover ?? desired.first?.coverUrl))
         if let i=lists.firstIndex(where:{$0.id==id}){lists[i]=entry}else{lists.append(entry)}
         persistLists()
         let previous=Set(current?.ids ?? [])
-        let original=quality
-        quality=entry.quality
-        enqueue(desired.filter{manual || !previous.contains($0.id)},automatic:background && !manual)
-        quality=original
+        enqueue(desired.filter{manual || !previous.contains($0.id)},automatic:background && !manual,quality:entry.quality)
+    }
+    private func normalizedQuality(_ requested: String) -> String {
+        canConvert && ["128","192","320"].contains(requested) ? requested : "original"
     }
     private(set) var enabled = false
     private(set) var canConvert = false
-    var quality = "original"
+    /// Calidad para las nuevas descargas (y para las pendientes si cambia). Se recuerda entre aperturas.
+    var quality = UserDefaults.standard.string(forKey: "offlineQuality") ?? "original" {
+        didSet {
+            guard quality != oldValue else { return }
+            UserDefaults.standard.set(quality, forKey: "offlineQuality")
+            applyQualityChange()
+        }
+    }
     // Discard any outstanding confirmation when changing sessions, even if
     // the downloads screen is still in the navigation stack.
     var confirmClear = false
@@ -123,11 +137,36 @@ final class OfflineCopies {
         rows = []
         lists = []
         enabled = false
-        quality = "original"
         confirmClear = false
         issue = nil
         downloadable = nil
         space = nil
+    }
+
+    /// La calidad elegida se aplica a las listas sincronizadas y a lo que aún no está descargado: lo pendiente se
+    /// vuelve a encolar con la nueva calidad (lo ya descargado se conserva hasta quitarlo).
+    private func applyQualityChange() {
+        guard enabled, !owner.isEmpty else { return }
+        let q = normalizedQuality(quality)
+        var listsChanged = false
+        for i in lists.indices where lists[i].quality != q {
+            lists[i].quality = q
+            listsChanged = true
+        }
+        if listsChanged { persistLists() }
+        guard canConvert else { return }
+        var rowsChanged = false, cancelCurrent = false
+        for i in rows.indices where rows[i].phase != .ready && rows[i].quality != q {
+            rows[i].quality = q
+            rows[i].bytes = 0; rows[i].total = 0; rows[i].validator = nil
+            rows[i].problem = nil
+            rows[i].phase = .queued
+            rows[i].automatic = nil        // la elección manual manda aunque estuviera esperando red sin límite
+            rowsChanged = true
+            if rows[i].id == currentId { cancelCurrent = true }
+        }
+        if cancelCurrent { cancelTransfer() }
+        if rowsChanged { save(); start() }
     }
     func attach(_ selected: MusicProfile, user: String, client: URLSession) {
         let key = selected.key(for: user)
@@ -149,7 +188,14 @@ final class OfflineCopies {
             refreshSpace()
             if let data=try? Data(contentsOf:listIndex),let groups=try? JSONDecoder().decode([OfflineList].self,from:data){
                 var seen=Set<String>()
-                lists=groups.filter{($0.id=="liked" || $0.id.hasPrefix("u")) && seen.insert($0.id).inserted}
+                lists=groups.filter{!$0.id.isEmpty && seen.insert($0.id).inserted}
+                if canConvert {
+                    // La calidad de descarga es una preferencia del dispositivo: manda sobre listas guardadas con otra.
+                    let q = normalizedQuality(quality)
+                    var changed = false
+                    for i in lists.indices where lists[i].quality != q { lists[i].quality = q; changed = true }
+                    if changed { persistLists() }
+                }
             }
             background = !lists.isEmpty && (try? Data(contentsOf:preference)) == Data([1])
             #if os(iOS)
@@ -158,12 +204,18 @@ final class OfflineCopies {
             guard FileManager.default.fileExists(atPath: index.path) else { return }
             let saved = try JSONDecoder().decode([OfflineCopy].self, from: Data(contentsOf: index))
             var known = Set<String>()
+            let preferred = canConvert ? normalizedQuality(quality) : "original"
             for var item in saved where permits(item.id) && known.insert(item.id).inserted {
                 if item.phase == .ready {
                     if length(url(item.id, item.suffix)) != item.bytes || item.bytes == 0 {
                         item.phase = .failed
                         item.problem = "Copia incompleta"
                     }
+                } else if canConvert && item.quality != preferred {
+                    // La calidad configurada cambió desde la última vez: lo pendiente se rehará con la nueva.
+                    item.quality = preferred
+                    item.phase = .paused
+                    item.bytes = 0; item.total = 0; item.validator = nil; item.problem = nil
                 } else {
                     item.phase = .paused
                     item.bytes = length(url(item.id, "part"))
@@ -205,9 +257,9 @@ final class OfflineCopies {
         return (file, StreamInfo(codec: item.codec.isEmpty ? item.suffix : item.codec, bitrate: item.bitrate, atmos: false))
     }
     @discardableResult
-    func enqueue(_ tracks: [Track], automatic:Bool=false) -> Int {
+    func enqueue(_ tracks: [Track], automatic:Bool=false, quality requested: String? = nil) -> Int {
         var known = Set(rows.map(\.id))
-        let q = canConvert && ["128","192","320"].contains(quality) ? quality : "original"
+        let q = normalizedQuality(requested ?? quality)
         let old = rows.count
         for t in tracks where canDownload(t.id) && known.insert(t.id).inserted {
             rows.append(OfflineCopy(track: t, quality: q,automatic:automatic ? true : nil))
@@ -333,7 +385,7 @@ final class OfflineCopies {
         guard permits(id), let encoded = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
               var parts = URLComponents(string: profile.origin + "/api/v1/audio/" + encoded) else { throw URLError(.badURL) }
         parts.queryItems = [URLQueryItem(name:"download",value:"1"), URLQueryItem(name:"quality",value:row.quality),
-            URLQueryItem(name:"format",value:row.quality == "original" ? "original" : "mp3")]
+            URLQueryItem(name:"format",value:row.quality == "original" ? "original" : "mp4")]
         guard let remote = parts.url, profile.accepts(remote) else { throw URLError(.badURL) }
         let block: Int64 = 4 * 1024 * 1024
         var ranged = true
@@ -357,11 +409,18 @@ final class OfflineCopies {
             guard ticket == serial, let index = rows.firstIndex(where: { $0.id == id }),
                   let http = result as? HTTPURLResponse else { throw CancellationError() }
             if http.statusCode == 416 && ranged && offset > 0 { ranged = false; continue }
-            if http.statusCode == 403 { throw OfflineError(message: "Sin permiso de descarga") }
-            if http.statusCode == 404 { throw OfflineError(message: "Pista no disponible") }
-            let ext = ["audio/mpeg":"mp3","audio/mp3":"mp3","audio/mp4":"m4a","audio/flac":"flac","audio/x-flac":"flac",
-                       "audio/aac":"aac","audio/wav":"wav","audio/x-wav":"wav","audio/aiff":"aiff","audio/ogg":"ogg","audio/opus":"opus"]
-            guard let suffix = ext[http.mimeType?.lowercased() ?? ""] else { throw OfflineError(message:"Formato no compatible. Prueba MP3.") }
+            let status = http.statusCode
+            if status == 403 { throw OfflineError(message: "Sin permiso de descarga") }
+            if status == 404 { throw OfflineError(message: "Pista no disponible") }
+            if status == 422 { throw OfflineError(message: "Esta calidad no está disponible para esta pista") }
+            if status == 429 || (500...599).contains(status) { throw OfflineError(message: "El servidor no está disponible; reinténtalo") }
+            guard status == 200 || status == 206 else { throw OfflineError(message: "Respuesta no válida del servidor (\(status))") }
+            let ext = ["audio/mpeg":"mp3","audio/mp3":"mp3","audio/mp4":"m4a","audio/x-m4a":"m4a","video/mp4":"m4a",
+                       "audio/flac":"flac","audio/x-flac":"flac","audio/aac":"aac","audio/aacp":"aac","audio/wav":"wav",
+                       "audio/x-wav":"wav","audio/wave":"wav","audio/aiff":"aiff","audio/x-aiff":"aiff","audio/ogg":"ogg",
+                       "application/ogg":"ogg","audio/opus":"opus"]
+            let mime = (http.mimeType ?? "").split(separator: ";").first.map { $0.lowercased() } ?? ""
+            guard let suffix = ext[mime] else { throw OfflineError(message:"Formato no compatible") }
             let n = length(temp)
             guard n > 0, http.expectedContentLength < 0 || http.expectedContentLength == n else { throw URLError(.badServerResponse) }
             let tag = http.value(forHTTPHeaderField:"ETag")

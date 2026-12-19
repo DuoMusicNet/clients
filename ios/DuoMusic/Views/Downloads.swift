@@ -17,7 +17,7 @@ struct DownloadsView: View {
                 if downloads.canConvert {
                     Picker("Calidad de descarga", selection: $downloads.quality) {
                         Text("Original").tag("original")
-                        ForEach(["320", "192", "128"], id: \.self) { Text("MP3 · \($0) kbps").tag($0) }
+                        ForEach(["320", "192", "128"], id: \.self) { Text("\($0) kbps").tag($0) }
                     }
                 }
                 LabeledContent("En este dispositivo", value: size(downloads.rows.reduce(0) { $0 + $1.bytes }))
@@ -45,9 +45,14 @@ struct DownloadsView: View {
                         Button{
                             PlayerModel.shared.play(tracks,at:0,from:list.title)
                         } label:{
-                            VStack(alignment:.leading){
-                                Text(list.title).font(.headline)
-                                Text("\(tracks.count) de \(list.ids.count) disponibles").font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                PlaylistArt(tracks: tracks, seed: list.id, radius: 8, px: 160, cover: list.cover)
+                                    .frame(width: 52, height: 52)
+                                VStack(alignment:.leading,spacing: 2){
+                                    Text(list.title).font(.headline).lineLimit(1)
+                                    Text("\(tracks.count) de \(list.ids.count) disponibles · \(qualityLabel(list.quality))")
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
                         }.disabled(tracks.isEmpty).swipeActions{
                             Button("Desvincular"){downloads.unpin(list.id)}
@@ -116,13 +121,19 @@ struct DownloadsView: View {
     private func size(_ n: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
     }
+    private func qualityLabel(_ q: String) -> String {
+        q == "original" ? "Original" : "\(q) kbps"
+    }
     private func state(_ item: OfflineCopy) -> String {
         switch item.phase {
-        case .ready: item.quality == "original" ? "Original" : "MP3 · \(item.quality)"
-        case .running: "Descargando"
-        case .queued: "En cola"
-        case .paused: "En pausa"
-        case .failed: item.problem ?? "Descarga interrumpida"
+        case .ready:
+            let codec = item.codec.isEmpty ? item.suffix.uppercased() : item.codec.uppercased()
+            let rate = item.bitrate > 0 ? " \(item.bitrate) kbps" : ""
+            return "\(qualityLabel(item.quality)) · \(codec)\(rate)"
+        case .running: return "Descargando"
+        case .queued: return "En cola"
+        case .paused: return "En pausa"
+        case .failed: return item.problem ?? "Descarga interrumpida"
         }
     }
 }

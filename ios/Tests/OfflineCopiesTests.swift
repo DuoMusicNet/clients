@@ -11,7 +11,8 @@ private final class FakeMusic: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
     override func startLoading() {
         let url = request.url!
-        precondition(url.host == "music.invalid" && url.query!.contains("download=1"))
+        precondition(url.host == "music.invalid" && url.query!.contains("download=1")
+                      && url.query!.contains("quality=320") && url.query!.contains("format=mp4"))
         let range = request.value(forHTTPHeaderField: "Range") ?? ""
         let hold = Self.lock.withLock {
             Self.ranges.append(range)
@@ -45,6 +46,11 @@ struct OfflineCopiesTests {
         let library = OfflineCopies(base: tmp)
         library.attach(profile, user: "alex", client: client)
         precondition(library.enabled)
+        let legacyList = Data(#"[{"id":"amazon:sp_x","title":"This Is","ids":["amazon:a"],"quality":"original"}]"#.utf8)
+        let old = try JSONDecoder().decode([OfflineList].self, from: legacyList)
+        precondition(old.count == 1 && old[0].cover == nil && old[0].title == "This Is")
+        library.quality = "320"
+        precondition(library.quality == "320")
         let dataSources = Data(#"{"items":{"local":{"name":"Local","id":"local","available":true,"capabilities":{"download":true}},"radio":{"name":"Radio","id":"radio","available":true,"capabilities":{"audio":true}},"album":{"name":"Album","id":"album","available":true,"capabilities":{"download":true}}}}"#.utf8)
         let sources = try JSONDecoder().decode(MusicSources.self, from: dataSources)
         library.inventory(sources, account:profile.key(for:"maria"))
@@ -53,6 +59,7 @@ struct OfflineCopiesTests {
         precondition(library.canDownload("album:track") && !library.canDownload("radio:song"))
         let t = Track(id:"local:prueba", title:"Prueba")
         precondition(library.enqueue([t,t,Track(id:"radio:song",title:"Radio")]) == 1)
+        precondition(library.rows.first?.quality == "320")
         for _ in 0..<120 {
             if FakeMusic.requests.count == 2 { break }
             try await Task.sleep(nanoseconds: 50_000_000)
@@ -79,8 +86,9 @@ struct OfflineCopiesTests {
         let data = try Data(contentsOf: item.file)
         precondition(data == FakeMusic.payload && FakeMusic.requests.count == 3)
         precondition(FakeMusic.requests[1] == FakeMusic.requests[2])
-        library.pin("uTest",title:"Viaje",tracks:[t])
+        library.pin("uTest",title:"Viaje",tracks:[t],cover:"https://music.invalid/cover.jpg")
         precondition(library.ready(library.lists[0])==[t])
+        precondition(library.lists[0].cover == "https://music.invalid/cover.jpg" && library.lists[0].quality == "320")
         precondition(!library.background)
         library.allowBackground(true)
         precondition(library.background)

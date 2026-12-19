@@ -249,9 +249,13 @@ final class LibraryStore {
                 guard !Task.isCancelled,gen==generation,saved.enabled else{return}
                 if item.id=="liked" {
                     saved.pin(item.id,title:item.title,tracks:liked,manual:manual)
-                }else if let detail=try? await API.shared.libraryPlaylist(item.id),
+                }else if item.id.hasPrefix("u"), let detail=try? await API.shared.libraryPlaylist(item.id),
                           !Task.isCancelled,gen==generation,saved.lists.contains(item),owner==Settings.shared.profileKey {
                     saved.pin(item.id,title:detail.playlist.name,tracks:detail.playlist.tracks.map(\.track),manual:manual)
+                }else if !item.id.hasPrefix("u"), let detail=try? await API.shared.playlist(item.id, force: manual),
+                          !Task.isCancelled,gen==generation,saved.lists.contains(item),owner==Settings.shared.profileKey {
+                    // Playlist del catálogo (p. ej. «This Is …»): su contenido se actualiza desde el catálogo
+                    saved.pin(item.id,title:detail.title,tracks:detail.tracks,manual:manual,cover:detail.coverUrl)
                 }
             }
         }

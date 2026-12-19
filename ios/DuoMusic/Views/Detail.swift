@@ -426,7 +426,7 @@ struct PlaylistView: View {
                         Toast.shared.show("Esta playlist no tiene canciones descargables en este servidor", symbol: "arrow.down.circle")
                         return
                     }
-                    OfflineCopies.shared.pin(id, title: p.title, tracks: p.tracks)
+                    OfflineCopies.shared.pin(id, title: p.title, tracks: p.tracks, cover: cover)
                     Toast.shared.show("Playlist en cola para descargar", symbol: "arrow.down.circle")
                 }
                 Button("Cancelar", role: .cancel) {}
@@ -574,7 +574,7 @@ struct LocalPlaylistView: View {
                     Toast.shared.show("Esta playlist no tiene canciones descargables en este servidor", symbol: "arrow.down.circle")
                     return
                 }
-                OfflineCopies.shared.pin(id, title: title, tracks: tracks)
+                OfflineCopies.shared.pin(id, title: title, tracks: tracks, cover: playlist?.coverUrl ?? tracks.first?.coverUrl)
                 Toast.shared.show("Playlist en cola para descargar", symbol: "arrow.down.circle")
             }
             Button("Cancelar", role: .cancel) {}
