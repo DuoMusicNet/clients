@@ -51,7 +51,7 @@ struct DownloadsView: View {
                         let tracks=downloads.ready(list)
                         NavigationLink(value: playlistRoute(list.id)) {
                             HStack(spacing: 12) {
-                                PlaylistArt(tracks: tracks, seed: list.id, radius: 8, px: 160, cover: list.cover)
+                                ArtworkView(url: list.cover ?? tracks.first?.coverUrl, seed: list.id, px: 160, radius: 8)
                                     .frame(width: 52, height: 52)
                                 VStack(alignment:.leading,spacing: 2){
                                     Text(list.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
