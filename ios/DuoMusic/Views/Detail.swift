@@ -541,19 +541,19 @@ struct LocalPlaylistView: View {
         .environment(\.editMode, .constant(ordering ? .active : .inactive))
         .task(id: id) { if liked { await lib.sync() } else { await lib.loadPlaylist(id) } }
         .refreshable { if liked { await lib.sync(force: true) } else { await lib.sync(); await lib.loadPlaylist(id) } }
-        .confirmationDialog("Mantener sin conexión",isPresented:$askKeep,titleVisibility:.visible) {
-            Button("Guardar y sincronizar"){OfflineCopies.shared.pin(id,title:title,tracks:tracks)}
-            Button("Cancelar",role:.cancel){}
-        } message:{
+        .confirmationDialog("Descargar playlist", isPresented: $askKeep, titleVisibility: .visible) {
+            Button("Descargar") { OfflineCopies.shared.pin(id, title: title, tracks: tracks) }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
             Text("Se descargarán ahora las canciones permitidas. Las nuevas se guardarán al abrir la app con una red sin límite de datos. Se conservan las canciones que salgan de la lista.")
         }
         .toolbar {
-            if !ordering,OfflineCopies.shared.enabled,(!tracks.isEmpty || liked) {
-                ToolbarItem(placement:.topBarTrailing){
-                    if OfflineCopies.shared.lists.contains(where:{$0.id==id}){
-                        Button("Dejar de sincronizar",systemImage:"checkmark.icloud.fill"){OfflineCopies.shared.unpin(id)}
-                    }else{
-                        Button("Mantener sin conexión",systemImage:"arrow.triangle.2.circlepath"){askKeep=true}
+            if !ordering, OfflineCopies.shared.enabled, (!tracks.isEmpty || liked) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if OfflineCopies.shared.lists.contains(where: { $0.id == id }) {
+                        Button("Dejar de sincronizar", systemImage: "checkmark.icloud.fill") { OfflineCopies.shared.unpin(id) }
+                    } else {
+                        Button("Descargar", systemImage: "arrow.down.circle") { askKeep = true }
                     }
                 }
             }
