@@ -27,7 +27,7 @@ final class ImageStore: @unchecked Sendable {
                 let profile = API.shared.profile
                 let transport: URLSession?
                 if profile.standalone {
-                    if let own = profile.artwork(url.absoluteString), own == url {
+                    if profile.accepts(url) {
                         transport = try? API.shared.protectedSession(for: url)
                     } else if url.scheme == "https", let host = url.host, host != URL(string: profile.origin)?.host {
                         transport = URLSession.shared      // imagen pública externa: nunca lleva el token

@@ -112,6 +112,25 @@ struct MusicProfile: Codable, Equatable {
         return URL(string: origin + parts.percentEncodedPath)
     }
 
+    /// URL de un medio del servidor (portada, carátula animada o póster): absoluta `https://` (p. ej. el bucle HLS público
+    /// de Apple Music) o ruta `/api/v1/` relativa al origen del servidor. Nunca acepta `http://` ni credenciales en la URL.
+    func mediaURL(_ raw: String) -> URL? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, s.utf8.count <= 2048,
+              !s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }), !s.contains(" ") else { return nil }
+        if s.hasPrefix("/api/v1/") {
+            guard !s.contains(".."), let u = URL(string: origin + s),
+                  let c = URLComponents(url: u, resolvingAgainstBaseURL: false),
+                  c.percentEncodedPath.hasPrefix("/api/v1/") else { return nil }
+            return u
+        }
+        guard s.hasPrefix("https://"), let u = URL(string: s),
+              let c = URLComponents(url: u, resolvingAgainstBaseURL: false),
+              c.scheme?.lowercased() == "https", let host = c.host, !host.isEmpty,
+              c.user == nil, c.password == nil else { return nil }
+        return u
+    }
+
     static func load() -> Self {
         let d = UserDefaults.standard
         if let blob = d.data(forKey: "musicProfile"), let p = try? JSONDecoder().decode(Self.self, from: blob),

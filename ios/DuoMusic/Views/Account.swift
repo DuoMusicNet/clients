@@ -71,13 +71,11 @@ struct AccountView: View {
                     }
                     Toggle("Mostrar etiqueta de calidad", isOn: $s.showQualityLabel)
                 } header: { Text("Audio") }
-                if !profile.standalone {
-                    Section("Carátulas") {
-                        Toggle("Carátulas animadas", isOn: $s.animatedCovers)
-                        // Dependen de la primera: se ven siempre, desactivadas si las animadas están apagadas
-                        Toggle("Carátulas animadas con datos móviles", isOn: $s.motionOnCellular).disabled(!s.animatedCovers)
-                        Toggle("Carátulas animadas en pantalla de bloqueo", isOn: $s.lockScreenMotion).disabled(!s.animatedCovers)
-                    }
+                Section("Carátulas") {
+                    Toggle("Carátulas animadas", isOn: $s.animatedCovers)
+                    // Dependen de la primera: se ven siempre, desactivadas si las animadas están apagadas
+                    Toggle("Carátulas animadas con datos móviles", isOn: $s.motionOnCellular).disabled(!s.animatedCovers)
+                    Toggle("Carátulas animadas en pantalla de bloqueo", isOn: $s.lockScreenMotion).disabled(!s.animatedCovers)
                 }
                 Section("Almacenamiento") {
                     LabeledContent("Imágenes", value: "\(cacheMB) MB")

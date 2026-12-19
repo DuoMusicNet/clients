@@ -24,9 +24,8 @@ final class Settings {
     var showQualityLabel: Bool { didSet { d.set(showQualityLabel, forKey: "showQualityLabel") } }
     var autoplay: Bool { didSet { d.set(autoplay, forKey: "autoplay") } }
 
-    /// ¿Se pueden bajar y mostrar carátulas animadas ahora mismo? `nil` = sí; si no, el motivo (para el registro).
+    /// ¿Se pueden mostrar carátulas animadas ahora mismo? `nil` = sí; si no, el motivo (para el registro).
     var motionBlockedReason: String? {
-        if API.shared.profile.standalone { return "el servidor sirve imágenes estáticas" }
         let n = NetworkMonitor.shared
         if !animatedCovers { return "desactivadas en Ajustes" }
         if n.isConstrained { return "modo de datos reducidos" }

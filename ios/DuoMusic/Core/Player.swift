@@ -26,9 +26,9 @@ private struct SavedPlayback: Codable {
 }
 
 /// Reproductor: cola propia (con aleatorio y repetición) sobre `AVQueuePlayer`, que precarga la pista siguiente.
-/// El audio sale de `/audio/:id?layout=2`, que el servidor entrega ya descifrado y con su índice (`sidx`): normalmente por HLS
-/// generado en el dispositivo (`HLSLoader`) y, si eso falla, por AVPlayer directo sobre el fMP4 (con el índice, AVFoundation
-/// conoce la duración y empieza sin recorrer el fichero).
+/// El audio sale de `/audio/:id?layout=2`, que el servidor entrega ya descifrado y con su índice (`sidx`): primero se pide
+/// la lista HLS VOD nativa del servidor (`layout=hls`, nodos ≥ 1.14.2) y AVPlayer la reproduce directamente; si el nodo o
+/// la pista no la ofrecen (404/422), se cae a la ruta de siempre (`HLSLoader` en el dispositivo o fMP4 progresivo).
 @MainActor @Observable
 final class PlayerModel {
     static let shared = PlayerModel()
@@ -43,9 +43,9 @@ final class PlayerModel {
     private(set) var shuffle = false
     private(set) var repeatMode: RepeatMode = .off
     private(set) var streamInfo: StreamInfo?
-    /// Lo último que pidió el usuario: reproducir o pausar. Se usa al encadenar pistas: `AVQueuePlayer` a veces deja
-    /// la siguiente EN PAUSA a 0:00 y la reproducción se quedaba parada sin avanzar más.
-    @ObservationIgnored private var wantsPlayback = false
+    /// Lo último que pidió el usuario: reproducir o pausar. Se usa al encadenar pistas y para la animación de fondo
+    /// (que sigue a la intención del usuario aunque el audio esté bufferizando).
+    private(set) var wantsPlayback = false
     /// De dónde sale la cola (álbum, playlist, artista…), para la cabecera del reproductor y de la cola.
     private(set) var context = ""
     /// Página desde la que se abrió la cola: el título del reproductor lleva a ella.
@@ -797,7 +797,7 @@ final class PlayerModel {
         luaSelection = nil; luaMix = nil
         contextRoute = nil
         ListeningHistory.shared.finish()
-        player.pause(); clearItems(); hlsOff.removeAll()
+        player.pause(); clearItems(); hlsOff.removeAll(); nativeOffTracks.removeAll(); nativeUnindexedTracks.removeAll()
         queue = []; order = []; pos = -1; position = 0; duration = 0; streamInfo = nil; restoredAt = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         if !keepQueue { saveState() }
@@ -890,6 +890,7 @@ final class PlayerModel {
     /// Suelta todo lo asociado a un item (observadores y diccionarios): si no, el item y su audio en memoria no se liberan.
     private func forget(_ it: AVPlayerItem) {
         statusObs[it] = nil; itemPos[it] = nil; itemURL[it] = nil; itemTrack[it] = nil; itemLocal[it] = nil
+        nativeItems.remove(it)
         #if DEBUG
         debugObs[it] = nil
         #endif
@@ -906,11 +907,13 @@ final class PlayerModel {
     private func enqueueNext() {
         guard let cur = player.currentItem else { return }
         let np = repeatMode == .one ? nil : nextPos()
+        let next = np.map { queue[order[$0]] }
         let others = player.items().filter { $0 !== cur }
-        if let np, others.count == 1, let it = others.first, itemPos[it] == np, itemTrack[it] == queue[order[np]].id,
-           itemURL[it] == audioURL(for: queue[order[np]]) {
+        if let np, let next, others.count == 1, let it = others.first, itemPos[it] == np, itemTrack[it] == next.id,
+           itemURL[it] == audioURL(for: next),
+           !(nativeItems.contains(it) && !canUseNative(next, safe: false)) {
             #if DEBUG
-            print("[precarga] se conserva «\(queue[order[np]].title)»")
+            print("[precarga] se conserva «\(next.title)»")
             #endif
             return
         }
@@ -926,6 +929,12 @@ final class PlayerModel {
         return API.shared.audioURL(id: t.id, quality: safe ? "320" : s.currentQuality(), spatial: safe ? nil : s.currentSpatial())
     }
 
+    /// ¿Se puede intentar la lista HLS nativa del servidor (`layout=hls`) para esta pista?
+    private func canUseNative(_ t: Track, safe: Bool) -> Bool {
+        HLSLoader.enabled && !safe && retries[t.id, default: 0] == 0
+            && !nativeOffTracks.contains(t.id) && nativeOffProfile != Settings.shared.profileKey
+    }
+
     /// La siguiente pista se precarga cuando no le quita red a la actual: si ya está entera en el búfer, hay medio minuto de
     /// colchón o queda menos de un minuto.
     private func canPreloadNext() -> Bool {
@@ -938,25 +947,38 @@ final class PlayerModel {
     private func makeItem(at p: Int, safe: Bool = false) -> AVPlayerItem {
         let t = queue[order[p]]
         let url = audioURL(for: t, safe: safe)
-        // HLS generado con el índice de la pista (ver `HLSLoader`); si la pista ya ha fallado, o es el modo seguro, AVPlayer
-        // directo sobre el fMP4 (el mismo fichero, con su índice)
+        // Ruta anterior (HLS generado en el dispositivo / fMP4 directo). Se usa como red de seguridad cuando la lista
+        // HLS nativa del servidor (`layout=hls`, nodo ≥ 1.14.2) no está disponible.
         let direct = !API.shared.profile.hosted || safe || retries[t.id, default: 0] > 0
         let asset: AVURLAsset
         let s = Settings.shared
         // Ya escuchada y guardada (`SongCache`) con calidad igual o mejor: se lee del disco. Tras un fallo, por la red.
         let downloaded = safe || retries[t.id, default: 0] > 0 ? nil : OfflineCopies.shared.local(t.id, account: s.profileKey)
         let local = downloaded ?? (direct ? nil : SongCache.shared.lookup(id: t.id, quality: s.currentQuality(), spatial: s.currentSpatial()))
+        var native = false
+        var nativePlaylist: URL?
+        let canNative = canUseNative(t, safe: safe)
         if let local {
             asset = AVURLAsset(url: local.file)
             PlaybackLog.shared.log("«\(t.title)» desde la caché (\(local.info.codec) \(local.info.bitrate) kbps)")
-        } else if !direct, HLSLoader.enabled, !hlsOff.contains(t.id), !HLSLoader.shared.isUnindexed(url) {
+        } else if canNative {
+            // Lista HLS VOD del servidor: AVPlayer nativo (la lista y los segmentos con la misma sesión vía `playerOptions`).
+            let playlist = API.shared.hlsURL(from: url)
+            asset = AVURLAsset(url: playlist, options: API.shared.playerOptions)
+            nativePlaylist = playlist
+            native = true
+        } else if !direct, HLSLoader.enabled, !hlsOff.contains(t.id), !nativeUnindexedTracks.contains(t.id),
+                  !HLSLoader.shared.isUnindexed(url) {
+            // Red de seguridad: HLS generado en el dispositivo con el índice de la pista.
             asset = AVURLAsset(url: HLSLoader.shared.assetURL(for: url), options: API.shared.playerOptions)
             asset.resourceLoader.setDelegate(HLSLoader.shared, queue: HLSLoader.shared.queue)
         } else {
             asset = AVURLAsset(url: url, options: API.shared.playerOptions)
         }
         let item = AVPlayerItem(asset: asset)
+        if native { nativeItems.insert(item) }
         itemPos[item] = p; itemURL[item] = url; itemTrack[item] = t.id; itemLocal[item] = local?.info
+        if let nativePlaylist { validateNative(item, playlist: nativePlaylist) }
         #if DEBUG
         // Fases del arranque (ms desde que se crea el item): estado listo, primeros datos, buffer suficiente
         let t0 = CFAbsoluteTimeGetCurrent(); var seen = Set<String>()
@@ -972,6 +994,7 @@ final class PlayerModel {
             let st = it.status
             Task { @MainActor in
                 if st == .failed {
+                    if self?.nativeItems.contains(it) == true { self?.nativeHLSFailed(it); return }
                     if self?.itemLocal[it] != nil, downloaded == nil { SongCache.shared.remove(id: t.id); PlaybackLog.shared.log("caché: «\(t.title)» dañada, se quita") }
                     self?.handleFailure(it)
                 }
@@ -979,7 +1002,7 @@ final class PlayerModel {
                     self?.retries[id] = nil
                     // HLS: un `play()` anterior a estar listo se pierde (timeControlStatus dice «reproduciendo» y el reloj sigue a 0).
                     // Se repite si no lo ha pausado el usuario.
-                    if HLSLoader.isHLS(it), let pl = self?.player, pl.currentItem === it, pl.timeControlStatus != .paused { pl.play() }
+                    if let self, HLSLoader.isHLS(it) || self.nativeItems.contains(it), self.player.currentItem === it, self.player.timeControlStatus != .paused { self.player.play() }
                 }
             }
         }
@@ -992,6 +1015,14 @@ final class PlayerModel {
     /// reanuda sola con `automaticallyWaitsToMinimizeStalling`: con «false» se queda parada con el reloj a 0.
     /// Pistas que en esta sesión no se pudieron servir por HLS (lista fallida): van por progresiva.
     @ObservationIgnored private var hlsOff: Set<String> = []
+    /// Items que están usando la lista HLS nativa del servidor (`layout=hls`), no el `HLSLoader` local.
+    @ObservationIgnored private var nativeItems: Set<AVPlayerItem> = []
+    /// Pistas donde la lista nativa (`layout=hls`) falló en esta sesión (422, error transitorio…): esa pista va por la ruta de siempre.
+    @ObservationIgnored private var nativeOffTracks: Set<String> = []
+    /// Pistas con 422 `AUDIO_NOT_SUPPORTED` (sin índice `sidx`): tampoco tiene sentido generar la lista HLS en el dispositivo.
+    @ObservationIgnored private var nativeUnindexedTracks: Set<String> = []
+    /// Perfil donde el servidor no soporta `layout=hls` (nodo antiguo, 404/400…): todo va por la ruta de siempre.
+    @ObservationIgnored private var nativeOffProfile = ""
 
     /// `HLSLoader` no pudo servir la lista de `url`: esa pista pasa a progresiva (la actual se rehace donde iba; la precargada,
     /// se vuelve a preparar).
@@ -1012,8 +1043,70 @@ final class PlayerModel {
     }
 
     private func syncStallPolicy() {
-        let wait = player.currentItem.map(HLSLoader.isHLS) ?? false
+        let wait = player.currentItem.map { nativeItems.contains($0) || HLSLoader.isHLS($0) } ?? false
         if player.automaticallyWaitsToMinimizeStalling != wait { player.automaticallyWaitsToMinimizeStalling = wait }
+    }
+
+    enum NativeFailure { case track, server, transient }
+
+    /// Comprueba la lista HLS nativa en paralelo con AVPlayer: un nodo antiguo responde 400/404 y AVFoundation puede quedarse
+    /// reintentando sin marcar el item como fallido; con el resultado se cae a la ruta de siempre sin esperar.
+    private func validateNative(_ item: AVPlayerItem, playlist: URL) {
+        Task(priority: .userInitiated) { [weak self] in
+            let result = await API.shared.probeHLS(playlist)
+            guard let self, self.nativeItems.contains(item) else { return }
+            switch result {
+            case .ready: break
+            case .unsupportedTrack(let code): self.nativeHLSFailed(item, status: code, kind: .track)
+            case .unsupportedServer(let code): self.nativeHLSFailed(item, status: code, kind: .server)
+            case .unauthorized(let code), .unavailable(let code): self.nativeHLSFailed(item, status: code, kind: .transient)
+            }
+        }
+    }
+
+    /// La lista HLS nativa (`layout=hls`) del servidor no se pudo cargar (nodo antiguo 400/404, pista sin índice 422 o
+    /// error): se cambia a la ruta de siempre (HLSLoader/progresiva) sin pasar por el reintento de errores.
+    private func nativeHLSFailed(_ item: AVPlayerItem, status supplied: Int? = nil, kind: NativeFailure? = nil) {
+        guard nativeItems.remove(item) != nil, let p = itemPos[item], order.indices.contains(p) else { return }
+        let t = queue[order[p]]
+        let status = supplied ?? Self.httpStatus(of: item)
+        let failure: NativeFailure
+        if let kind { failure = kind }
+        else if status == 422 { failure = .track }
+        else if [400, 404, 405, 410, 415, 501].contains(status) { failure = .server }
+        else { failure = .transient }
+        // 422 AUDIO_NOT_SUPPORTED es de esta pista (sin índice, también sin HLSLoader); 400/404… es del nodo y se deja de
+        // intentar el HLS nativo en este perfil; un fallo transitorio desactiva el nativo solo para esta pista y cae a la ruta
+        // de siempre sin repetir el bucle.
+        let reason: String
+        switch failure {
+        case .track: nativeOffTracks.insert(t.id); nativeUnindexedTracks.insert(t.id); reason = "pista sin índice"
+        case .server: nativeOffProfile = Settings.shared.profileKey; reason = "nodo sin layout=hls"
+        case .transient: nativeOffTracks.insert(t.id); reason = "fallo de red o de la lista"
+        }
+        PlaybackLog.shared.log("«\(t.title)»: lista HLS nativa no disponible (HTTP \(status), \(reason)); se usa la ruta progresiva de siempre")
+        guard item === player.currentItem else {
+            forget(item); player.remove(item); enqueueNext(); return
+        }
+        let resume = position
+        clearItems()
+        let replacement = makeItem(at: p)
+        player.insert(replacement, after: nil); syncStallPolicy()
+        if resume > 1 { replacement.seek(to: CMTime(seconds: resume, preferredTimescale: 600), completionHandler: nil) }
+        currentRef = replacement
+        if wantsPlayback { player.play() }
+        enqueueNext()
+    }
+
+    private static func httpStatus(of item: AVPlayerItem) -> Int {
+        if let ev = item.errorLog()?.events.last, ev.errorStatusCode > 0 { return ev.errorStatusCode }
+        if let err = item.error as NSError? {
+            if let status = err.userInfo["HTTPStatus"] as? Int { return status }
+            if let underlying = err.userInfo[NSUnderlyingErrorKey] as? NSError {
+                if let status = underlying.userInfo["HTTPStatus"] as? Int { return status }
+            }
+        }
+        return 0
     }
 
     private func currentItemChanged() {
@@ -1136,6 +1229,7 @@ final class PlayerModel {
             #endif
             loadArtwork(for: t)
             fetchStreamInfo(for: t)
+            loadMotion(for: t)      // con el audio ya sonando (12 s de colchón) el bucle HLS nativo arranca cuanto antes
             updateNetworkPriority()
         }
     }
@@ -1167,7 +1261,6 @@ final class PlayerModel {
         #endif
         let s = Settings.shared
         for k in 1...2 where pos + k < order.count { API.shared.warm(queue[order[pos + k]].id, quality: s.currentQuality(), spatial: s.currentSpatial()) }
-        loadMotion(for: t)
         prefetchNextMotion(after: t)
     }
 
@@ -1266,6 +1359,8 @@ final class PlayerModel {
     /// Reintento escalonado: 1) misma calidad (corte de red); 2) Opus 320 sin espacial; 3) aviso y siguiente pista.
     /// Antes se confirma la sesión: con un 401 (sesión revocada o caducada) se pide entrar, sin saltar de canción.
     private func handleFailure(_ item: AVPlayerItem) {
+        // La lista HLS nativa tiene su propia caída a la ruta progresiva (sin comprobar sesión ni contar reintentos).
+        if nativeItems.contains(item) { nativeHLSFailed(item); return }
         guard item === player.currentItem, current != nil, !checkingSession else { return }
         checkingSession = true
         Task { @MainActor in
@@ -1354,14 +1449,15 @@ final class PlayerModel {
         }
     }
 
-    /// Carátula animada: es del álbum, así que se resuelve una vez por álbum (`MotionIndex`) y los archivos se comparten.
+    /// Carátula animada: es del álbum, así que se resuelve una vez por álbum (`MotionIndex`). En la app el bucle va
+    /// directo en HLS nativo (`MotionVideoView`); `setMotion` solo prepara en segundo plano los archivos de la pantalla de bloqueo.
     private func loadMotion(for t: Track) {
         Task { if let m = await MotionIndex.shared.resolve(t) { self.setMotion(m, for: t.id) } }
     }
 
     /// Con la pista actual ya sonando, deja lista la carátula animada del siguiente álbum (si cambia) para que el salto sea instantáneo.
     private func prefetchNextMotion(after t: Track) {
-        guard Settings.shared.motionBlockedReason == nil, let np = nextPos(), np != pos else { return }
+        guard Settings.shared.lockScreenMotion, Settings.shared.motionBlockedReason == nil, let np = nextPos(), np != pos else { return }
         let n = queue[order[np]]
         guard MotionIndex.albumKey(n) != MotionIndex.albumKey(t) else { return }
         Task(priority: .utility) { if let m = await MotionIndex.shared.resolve(n) { await MotionCache.shared.download(m) } }
@@ -1371,13 +1467,22 @@ final class PlayerModel {
         guard current?.id == id else { return }
         motion = m
         if let why = Settings.shared.motionBlockedReason { PlaybackLog.shared.log("carátula animada: no se muestra (\(why))"); return }
+        // El vídeo de la app ya no necesita descarga (HLS nativo directo). Solo la pantalla de bloqueo exige un MP4 local.
+        guard Settings.shared.lockScreenMotion else {
+            PlaybackLog.shared.log("carátula animada: lista (en la app); pantalla de bloqueo desactivada")
+            return
+        }
+        let keys = MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys
+        guard keys.contains(MPNowPlayingInfoProperty1x1AnimatedArtwork) || keys.contains(MPNowPlayingInfoProperty3x4AnimatedArtwork) else {
+            PlaybackLog.shared.log("carátula animada: lista (en la app); el sistema no admite artwork animado en la pantalla de bloqueo")
+            return
+        }
         Task(priority: .utility) {
             // Pósters primero (la vista previa del sistema debe estar lista), luego los dos vídeos de uno en uno, reempaquetados
             let files = await MotionCache.shared.download(m)
             PlaybackLog.shared.log("carátula animada: cuadrada \(files.square == nil ? (m.square.isEmpty ? "no hay" : "NO SE PUDO PREPARAR") : "lista"), "
                 + "fondo \(files.tall == nil ? (m.tall.isEmpty ? "no hay" : "NO SE PUDO PREPARAR") : "listo")")
             guard self.current?.id == id else { return }
-            guard Settings.shared.lockScreenMotion else { PlaybackLog.shared.log("carátula animada: no va a la pantalla de bloqueo (desactivado en Ajustes)"); return }
             let art = LockScreenMotion.make(m, square: files.square, tall: files.tall)
             guard art.square != nil || art.tall != nil else {
                 PlaybackLog.shared.log("carátula animada: no va a la pantalla de bloqueo (falta la imagen fija: cuadrada \(PosterCache.image(m.squarePoster.isEmpty ? m.tallPoster : m.squarePoster) != nil ? "sí" : "no"), fondo \(PosterCache.image(m.tallPoster) != nil ? "sí" : "no"))")

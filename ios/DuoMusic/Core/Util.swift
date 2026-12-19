@@ -8,6 +8,8 @@ func thumbURL(_ url: String, px: Int) -> String {
     let profile = API.shared.profile
     if profile.standalone {
         if let own = profile.artwork(url) { return own.absoluteString }
+        // Póster de carátula animada u otro medio del nodo con ruta `/api/v1/`: al origen del servidor (lleva su sesión)
+        if url.hasPrefix("/api/v1/"), let own = profile.mediaURL(url), profile.accepts(own) { return own.absoluteString }
         // Imágenes públicas externas (p. ej. retratos de artistas de Amazon guardados en una biblioteca antigua):
         // se cargan directamente, sin credenciales. El token solo se envía al servidor.
         if let link = URL(string: url), link.scheme == "https", let host = link.host,

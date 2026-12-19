@@ -63,9 +63,17 @@ struct ServerProfileTests {
         precondition(profile.artwork("/api/v1/catalog/artwork/local%3Asong")?.host == "casa.test")
         precondition(profile.artwork("https://other.test/image") == nil)
         precondition(profile.artwork("/api/v1/library") == nil)
+        precondition(profile.mediaURL("/api/v1/catalog/artwork/local%3Asong")?.absoluteString == "https://casa.test:8443/api/v1/catalog/artwork/local%3Asong")
+        precondition(profile.mediaURL("https://mvod.itunes.apple.com/itunes-assets/loop.m3u8")?.host == "mvod.itunes.apple.com")
+        for bad in ["", "http://insecure.test/loop.m3u8", "file:///tmp/loop.mp4", "/catalog/artwork/x",
+                    "/api/v1/../secret", "https://user:pass@host/loop.m3u8", "https://host/with space.mp4",
+                    "/api/v1/" + String(repeating: "a", count: 2048)] {
+            precondition(profile.mediaURL(bad) == nil, bad)
+        }
         let hosted=MusicProfile()
         precondition(hosted.accepts(URL(string: hosted.media+"/api/v1/audio/song")!))
         precondition(!hosted.accepts(URL(string: hosted.media+"/api/v1/library")!))
+        precondition(hosted.mediaURL("/api/v1/catalog/artwork/x")?.absoluteString == hosted.origin + "/api/v1/catalog/artwork/x")
         precondition(hosted.key(for: "legacy") == "legacy")
         var copy = profile
         copy.origin = "https://otra.test"

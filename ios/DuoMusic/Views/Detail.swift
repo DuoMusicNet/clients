@@ -104,7 +104,7 @@ private struct AlbumContent: View {
                 DetailHeader(title: title, artist: a.artist, artistRoute: a.resolvedArtistId.isEmpty ? nil : .artist(a.resolvedArtistId),
                              meta: a.year > 0 ? "Álbum · \(a.year)" : "Álbum") {
                     ArtworkView(url: a.coverUrlHi.isEmpty ? a.coverUrl : a.coverUrlHi, seed: a.id, px: 900, radius: 10)
-                        .overlay { if let m = motion, !m.isEmpty, !Router.shared.showPlayer { MotionVideoView(url: m, width: 960).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) } }
+                        .overlay { if let m = motion, !m.isEmpty, !Router.shared.showPlayer { MotionVideoView(url: m).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) } }
                 }
                 PlayActions(tracks: tracks, from: a.title, route: .album(a.id))
             }

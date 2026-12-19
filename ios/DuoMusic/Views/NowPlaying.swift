@@ -80,12 +80,12 @@ struct NowPlayingView: View {
             if canvas == nil { PlayerBackground(colors: palette, animate: player.isPlaying && router.playerSettled) }
             if let c = canvas {
                 // Lienzo animado 3:4 a pantalla completa: frame fijo debajo y vídeo encima; degradado inferior para leer los controles
-                if !c.tallPoster.isEmpty, let u = URL(string: c.tallPoster) {
+                if let u = API.shared.profile.mediaURL(c.tallPoster) {
                     Color.clear.overlay { RemoteImage(url: u.absoluteString, px: 1200) }.clipped()
                 }
                 // El vídeo solo corre con el reproductor ya abierto (ver `Router.playerSettled`); mientras entra o sale se ve el póster
                 if router.playerSettled {
-                    MotionVideoView(url: c.tall, width: 1080, playing: player.isPlaying).frame(maxWidth: .infinity, maxHeight: .infinity).transition(.opacity)
+                    MotionVideoView(url: c.tall, playing: player.wantsPlayback).frame(maxWidth: .infinity, maxHeight: .infinity).transition(.opacity)
                 }
                 LinearGradient(colors: [.black.opacity(0.35), .clear, .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
                 edgeBlur(.top, height: 130)
@@ -650,7 +650,7 @@ struct CoverBlock: View {
             VStack(spacing: 14) {
                 ArtworkView(url: hi ? t?.coverUrlHi : t?.coverUrl, seed: t?.id ?? "", px: 1400, radius: 12)
                     .frame(width: side, height: side)
-                    .overlay { if let m = player.motion?.square, !m.isEmpty { MotionVideoView(url: m, width: 960, playing: player.isPlaying).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) } }
+                    .overlay { if let m = player.motion?.square, !m.isEmpty { MotionVideoView(url: m, playing: player.wantsPlayback).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) } }
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 12)      // a tamaño completo también en pausa (Vitrine)
                     .id(t.map(MotionIndex.albumKey))       // mismo álbum (misma carátula y bucle): no se rehace al cambiar de pista
                     .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.96)), removal: .opacity))

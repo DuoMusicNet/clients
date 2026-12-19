@@ -3,7 +3,8 @@ import CryptoKit
 import MediaPlayer
 import SwiftUI
 
-/// Descarga y cachea en local el bucle de vídeo de una carátula animada (HLS de Apple Music).
+/// Descarga y cachea en local el bucle de vídeo de una carátula animada para la pantalla de bloqueo (HLS de Apple Music,
+/// del propio servidor o MP4 directo).
 /// El HLS es un único `.mp4` fMP4 con segmentos por rango de bytes: bajándolo entero se obtiene un archivo local válido,
 /// que es lo que exige `MPMediaItemAnimatedArtwork` (pantalla de bloqueo).
 actor MotionCache {
@@ -26,12 +27,6 @@ actor MotionCache {
         return key("\(hls)|\(bucket)") + ".mp4"
     }
 
-    /// El bucle ya está en disco (sin esperar al actor): las vistas lo muestran al momento, sin gastar red.
-    nonisolated static func cachedFile(hls: String, width: Int) -> URL? {
-        let f = folder.appendingPathComponent(fileName(hls: hls, width: width))
-        return FileManager.default.fileExists(atPath: f.path) ? f : nil
-    }
-
     /// Archivo local del bucle: elige la variante H.264 más cercana (≥) al ancho pedido, en píxeles.
     func localVideo(hls: String, width: Int) async -> URL? {
         let file = dir.appendingPathComponent(Self.fileName(hls: hls, width: width))
@@ -48,22 +43,46 @@ actor MotionCache {
         return r
     }
 
+    /// Sesión para descargar un recurso del bucle: con el token solo si es del propio servidor; los bucles públicos
+    /// externos (p. ej. Apple Music) van sin credenciales.
+    private func session(for url: URL) -> URLSession {
+        if API.shared.profile.accepts(url), let s = try? API.shared.protectedSession(for: url) { return s }
+        return URLSession.shared
+    }
+
     private func download(hls: String, width: Int, to file: URL) async -> URL? {
-        guard let master = URL(string: hls), let text = await fetchText(master) else { return nil }
-        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
-        var variants: [(w: Int, url: URL)] = []
-        for (i, l) in lines.enumerated() where l.hasPrefix("#EXT-X-STREAM-INF") && l.contains("avc1") && i + 1 < lines.count {
-            guard let r = l.range(of: #"RESOLUTION=(\d+)x\d+"#, options: .regularExpression),
-                  let w = Int(l[r].dropFirst("RESOLUTION=".count).split(separator: "x")[0]),
-                  let u = URL(string: lines[i + 1], relativeTo: master) else { continue }
-            variants.append((w, u))
+        guard let master = API.shared.profile.mediaURL(hls) else { return nil }
+        var source: URL?
+        let ext = master.pathExtension.lowercased()
+        if ["mp4", "m4v", "mov"].contains(ext) {
+            source = master
+        } else {
+            guard let text = await fetchText(master) else { return nil }
+            let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+            var variants: [(w: Int, url: URL)] = []
+            for (i, l) in lines.enumerated() where l.hasPrefix("#EXT-X-STREAM-INF") && l.contains("avc1") && i + 1 < lines.count {
+                guard let next = lines[(i + 1)...].first(where: { !$0.isEmpty && !$0.hasPrefix("#") }),
+                      let r = l.range(of: #"RESOLUTION=(\d+)x\d+"#, options: .regularExpression),
+                      let w = Int(l[r].dropFirst("RESOLUTION=".count).split(separator: "x")[0]),
+                      let u = URL(string: next, relativeTo: master) else { continue }
+                variants.append((w, u))
+            }
+            // Lista maestra: la variante H.264 más cercana (≥) al ancho pedido o la mayor. Lista de medios: ella misma.
+            let media: URL
+            let mtext: String
+            if let pick = variants.filter({ $0.w >= width }).min(by: { $0.w < $1.w }) ?? variants.max(by: { $0.w < $1.w }) {
+                guard let t = await fetchText(pick.url) else { return nil }
+                media = pick.url; mtext = t
+            } else if variants.isEmpty {
+                media = master; mtext = text
+            } else { return nil }
+            let segs = mtext.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.hasPrefix("#") && !$0.isEmpty }
+            guard let first = segs.first, let src = URL(string: first, relativeTo: media), Set(segs).count == 1 else { return nil }   // un único .mp4
+            source = src
         }
-        // Menor variante que cubra el ancho pedido; si ninguna, la mayor
-        guard let pick = variants.filter({ $0.w >= width }).min(by: { $0.w < $1.w }) ?? variants.max(by: { $0.w < $1.w }),
-              let mtext = await fetchText(pick.url) else { return nil }
-        let segs = mtext.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.hasPrefix("#") && !$0.isEmpty }
-        guard let first = segs.first, let src = URL(string: first, relativeTo: pick.url), Set(segs).count == 1 else { return nil }   // un único .mp4
-        guard let (tmp, resp) = try? await URLSession.shared.download(from: src), (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        guard let source else { return nil }
+        guard let (tmp, resp) = try? await session(for: source).download(from: source),
+              let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
         let frag = dir.appendingPathComponent(UUID().uuidString + ".frag.mp4")
         do { try FileManager.default.moveItem(at: tmp, to: frag) } catch { return nil }
         defer { try? FileManager.default.removeItem(at: frag) }
@@ -129,7 +148,8 @@ actor MotionCache {
     }
 
     private func fetchText(_ url: URL) async -> String? {
-        guard let (d, r) = try? await URLSession.shared.data(from: url), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        guard let (d, r) = try? await session(for: url).data(from: url), let h = r as? HTTPURLResponse,
+              (200..<300).contains(h.statusCode) else { return nil }
         return String(data: d, encoding: .utf8)
     }
 
@@ -137,7 +157,8 @@ actor MotionCache {
     @discardableResult
     func poster(_ url: String) async -> UIImage? {
         if let img = PosterCache.image(url) { return img }
-        guard let u = URL(string: url), let (d, _) = try? await URLSession.shared.data(from: u), let img = UIImage(data: d) else { return nil }
+        guard let u = API.shared.profile.mediaURL(url), let (d, r) = try? await session(for: u).data(from: u),
+              let h = r as? HTTPURLResponse, (200..<300).contains(h.statusCode), let img = UIImage(data: d) else { return nil }
         PosterCache.store(img, url)
         return img
     }
@@ -250,16 +271,18 @@ enum LockScreenMotion {
     }
 }
 
-/// Bucle de vídeo, mudo, que aparece con un fundido cuando tiene el primer fotograma. Se reproduce desde el archivo local
-/// (el mismo que usa la pantalla de bloqueo, compartido por todo el álbum); si no se puede preparar, se queda la imagen fija.
-/// Respeta «Reducir movimiento».
+/// Bucle de vídeo, mudo, que aparece con un fundido cuando tiene el primer fotograma. En la app se reproduce directamente
+/// el HLS nativo de la carátula animada (`coverMotionUrl` / `coverMotionTallUrl`, o el MP4 directo) con
+/// `AVPlayerLooper`/`AVPlayerLayer`, sin bajar ni reempaquetar nada; la pantalla de bloqueo sigue usando `MotionCache`.
+/// Respeta «Reducir movimiento», los ajustes de red y la prioridad del audio, y sigue la intención de reproducción.
 struct MotionVideoView: View {
     let url: String
-    var width = 1080
     var playing = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ready = false
-    @State private var local: URL?
+    /// Se monta el vídeo cuando empieza a reproducirse y se queda montado (en pausa) mientras siga en pantalla: abrir el
+    /// reproductor en pausa no gasta red en el bucle y pausar/reanudar no lo recarga.
+    @State private var engaged = false
     /// La vista está en pantalla. SwiftUI no avisa (`onDisappear`) cuando otra pantalla se apila encima: la página tapada
     /// sigue viva y su vídeo se seguía decodificando. Se recuerda en qué pestaña y a qué profundidad apareció y se pausa si
     /// encima hay otra pantalla o se cambia de pestaña.
@@ -270,56 +293,65 @@ struct MotionVideoView: View {
         let r = Router.shared
         return r.tab != place.tab || r.depth(place.tab) > place.depth
     }
+    private var link: URL? { API.shared.profile.mediaURL(url) }
+    private var authenticated: Bool { link.map { API.shared.profile.accepts($0) } ?? false }
 
-    /// El audio tiene prioridad sobre el vídeo en la red; un bucle que ya está en disco no la usa, así que no espera.
+    /// El audio tiene prioridad sobre el vídeo en la red: el bucle HLS nativo espera mientras el audio arranca o sigue
+    /// descargándose (ver `audioNeedsNetwork`).
     private var disabled: Bool {
-        reduceMotion || Settings.shared.motionBlockedReason != nil
-            || (PlayerModel.shared.audioNeedsNetwork && MotionCache.cachedFile(hls: url, width: width) == nil)
+        reduceMotion || Settings.shared.motionBlockedReason != nil || PlayerModel.shared.audioNeedsNetwork
     }
+    private var active: Bool { playing && visible && !covered }
 
     var body: some View {
 
         let _ = BodyCount.hit("MotionVideoView")
-        // Siempre hay una vista (Color.clear) para que la `.task` se ejecute: un Group vacío nunca «aparece» y el vídeo no llegaba a cargarse
+        // Siempre hay una vista (Color.clear) para que los cambios de estado se apliquen: un Group vacío nunca «aparece».
         ZStack {
             Color.clear
-            if !disabled, let local { LoopingPlayer(url: local, playing: playing && visible && !covered, ready: $ready).opacity(ready ? 1 : 0).animation(.easeIn(duration: 0.4), value: ready) }
+            if !disabled, active || engaged, let link {
+                LoopingPlayer(url: link, authenticated: authenticated, playing: active, ready: $ready)
+                    .opacity(ready ? 1 : 0)
+                    .animation(.easeIn(duration: 0.4), value: ready)
+            }
         }
         .onAppear {
             visible = true
+            if active { engaged = true }
             if place == nil { let r = Router.shared; place = (r.tab, r.depth(r.tab)) }
         }
         .onDisappear { visible = false }
-        .task(id: disabled ? "" : url) {
-            #if DEBUG
-            print("[vídeo] tarea disabled=\(disabled) url=\(url.suffix(30))")
-            #endif
-            guard !disabled else { return }
-            if let file = MotionCache.cachedFile(hls: url, width: width) {      // en disco: sin hueco ni fundido desde cero
-                if local != file { local = file }
-                return
-            }
-            local = nil; ready = false
-            local = await MotionCache.shared.localVideo(hls: url, width: width)      // sin archivo válido no hay vídeo: se queda el póster
-            #if DEBUG
-            print("[vídeo] archivo local=\(local?.lastPathComponent ?? "nil") cancelada=\(Task.isCancelled)")
-            #endif
+        .onChange(of: active) { _, on in if on { engaged = true } }
+        .onChange(of: disabled) { _, off in
+            if off { ready = false } else if active { engaged = true }
         }
+        .onChange(of: url) { _, _ in ready = false; engaged = active }
     }
 }
 
 private struct LoopingPlayer: UIViewRepresentable {
     let url: URL
+    let authenticated: Bool
     let playing: Bool
     @Binding var ready: Bool
 
-    func makeUIView(context: Context) -> LoopView { let v = LoopView(); v.onReady = { r in DispatchQueue.main.async { ready = r } }; v.load(url); return v }
+    private var options: [String: Any] { authenticated ? API.shared.playerOptions : [:] }
+
+    func makeUIView(context: Context) -> LoopView {
+        let v = LoopView()
+        v.onReady = { r in DispatchQueue.main.async { ready = r } }
+        v.load(url, options: options, authenticated: authenticated, playing: playing)
+        return v
+    }
     func updateUIView(_ v: LoopView, context: Context) {
-        if v.url != url { v.load(url) }
-        #if DEBUG
-        if (v.player?.rate ?? 0 > 0) != playing { print("[vídeo] \(playing ? "reanuda" : "pausa") \(url.lastPathComponent)") }
-        #endif
-        playing ? v.player?.play() : v.player?.pause()
+        if v.url != url || v.authenticated != authenticated {
+            v.load(url, options: options, authenticated: authenticated, playing: playing)
+        } else {
+            #if DEBUG
+            if v.playingRequested != playing { print("[vídeo] \(playing ? "reanuda" : "pausa") \(url.lastPathComponent)") }
+            #endif
+            v.setPlaying(playing)
+        }
     }
     static func dismantleUIView(_ v: LoopView, coordinator: ()) { v.tearDown() }
 
@@ -329,21 +361,35 @@ private struct LoopingPlayer: UIViewRepresentable {
         var player: AVQueuePlayer?
         var looper: AVPlayerLooper?
         var url: URL?
+        var authenticated = false
+        var playingRequested = false
         var onReady: ((Bool) -> Void)?
         private var obs: NSKeyValueObservation?
+        #if DEBUG
+        private var itemObs: NSKeyValueObservation?
+        #endif
 
         func tearDown() {
             obs = nil
+            #if DEBUG
+            itemObs = nil
+            #endif
             looper?.disableLooping(); looper = nil
             player?.pause(); player?.removeAllItems(); player = nil
             playerLayer.player = nil
+            playingRequested = false
         }
 
-        func load(_ url: URL) {
+        func load(_ url: URL, options: [String: Any], authenticated: Bool, playing: Bool) {
             tearDown()
             self.url = url
+            self.authenticated = authenticated
+            self.playingRequested = playing
             onReady?(false)
-            let item = AVPlayerItem(url: url)
+            let asset: AVURLAsset
+            if options.isEmpty { asset = AVURLAsset(url: url) }
+            else { asset = AVURLAsset(url: url, options: options) }
+            let item = AVPlayerItem(asset: asset)
             let p = AVQueuePlayer()
             p.isMuted = true
             p.allowsExternalPlayback = false
@@ -359,12 +405,20 @@ private struct LoopingPlayer: UIViewRepresentable {
                 self?.onReady?(l.isReadyForDisplay)
             }
             #if DEBUG
+            itemObs = item.observe(\.status, options: [.new]) { i, _ in
+                if i.status == .failed { print("[vídeo] error \(url.lastPathComponent): \(String(describing: i.error))") }
+            }
             print("[vídeo] carga \(url.lastPathComponent) looper=\(looper?.status.rawValue ?? -1)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 print("[vídeo] a los 3 s: looper=\(self?.looper?.status.rawValue ?? -1) error=\(String(describing: self?.looper?.error)) rate=\(self?.player?.rate ?? -1) item=\(String(describing: self?.player?.currentItem?.error))")
             }
             #endif
-            p.play()
+            if playing { p.play() }
+        }
+
+        func setPlaying(_ flag: Bool) {
+            playingRequested = flag
+            if flag { player?.play() } else { player?.pause() }
         }
     }
 }

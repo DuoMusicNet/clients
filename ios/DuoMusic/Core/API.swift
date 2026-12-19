@@ -763,9 +763,9 @@ final class API: @unchecked Sendable {
     /// Todas las canciones del artista (4–9 s la primera vez; el servidor la precalienta al pedir la ficha y la guarda 15 min).
     func artistTracks(_ id: String) async throws -> [Track] { (try await cached("/catalog/artists/" + seg(id) + "/tracks?limit=200", ttl: 900) as ArtistTracksResp).tracks }
 
-    /// Loop animado de la carátula de la pista (el de su álbum). El servidor devuelve `200 {}` si no hay.
+    /// Loop animado de una pista (`/catalog/tracks/{id}/motion`): también en servidores propios desde 1.14.1; la pista o el
+    /// álbum suelen traerlo ya inline (`Track.motion` / `AlbumResp.motion`). El servidor devuelve `200 {}` si no hay.
     func trackMotion(_ id: String) async -> Motion? {
-        guard !profile.standalone else { return nil }
         guard let r: TrackMotionResp = try? await get("/catalog/tracks/" + seg(id) + "/motion") else { return nil }
         let m = Motion(square: r.square, tall: r.tall, squarePoster: r.squarePoster, tallPoster: r.tallPoster)
         return m.isEmpty ? nil : m
@@ -939,19 +939,73 @@ final class API: @unchecked Sendable {
         return URL(string: "\(Self.mediaOrigin)/api/v1/audio/\(seg(id))?quality=\(quality)" + (spatial.map { "&spatial=\($0)" } ?? "") + "&layout=2")!
     }
 
+    /// URL de la lista HLS VOD nativa del servidor (`layout=hls`): mismos parámetros que `audioURL()` y los
+    /// segmentos apuntan al mismo `/audio/{id}` con `layout=2`. AVFoundation la reproduce sin loader en el dispositivo.
+    func hlsURL(from url: URL) -> URL {
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = (c.queryItems ?? []).filter { $0.name != "layout" }
+        items.append(URLQueryItem(name: "layout", value: "hls"))
+        c.queryItems = items
+        return c.url ?? url
+    }
+    func hlsURL(id: String, quality: String, spatial: String?) -> URL {
+        hlsURL(from: audioURL(id: id, quality: quality, spatial: spatial))
+    }
+
+    /// Resultado de pedir la lista HLS nativa (`layout=hls`) al servidor. Distingue el nodo sin soporte (400/404 o lista
+    /// que no es M3U8), la pista sin índice (`422 AUDIO_NOT_SUPPORTED`), la falta de sesión/permiso y los fallos pasajeros.
+    enum HLSPlaylistStatus: Sendable, Equatable {
+        case ready
+        case unsupportedTrack(Int)
+        case unsupportedServer(Int)
+        case unauthorized(Int)
+        case unavailable(Int)
+    }
+
+    /// Comprueba la lista HLS nativa con la sesión de la API (mismo `Authorization` que usará AVPlayer). El cuerpo es pequeño:
+    /// un 200 que no declare `#EXTM3U` (portada HTML de otro nodo) tampoco sirve como lista.
+    func probeHLS(_ url: URL, timeout: TimeInterval = 10) async -> HLSPlaylistStatus {
+        guard let session = try? protectedSession(for: url) else { return .unauthorized(0) }
+        var r = URLRequest(url: url)
+        r.timeoutInterval = timeout
+        r.cachePolicy = .reloadIgnoringLocalCacheData
+        r.setValue("application/vnd.apple.mpegurl, application/x-mpegURL, */*;q=0.1", forHTTPHeaderField: "Accept")
+        do {
+            let (data, resp) = try await session.data(for: r)
+            guard let http = resp as? HTTPURLResponse else { return .unavailable(0) }
+            switch http.statusCode {
+            case 200..<300:
+                let text = String(decoding: data.prefix(4096), as: UTF8.self)
+                let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+                let isPlaylist = text.hasPrefix("#EXTM3U")
+                let isM3U8 = type.contains("mpegurl") || type.isEmpty
+                return isPlaylist && isM3U8 ? .ready : .unsupportedServer(http.statusCode)
+            case 422: return .unsupportedTrack(422)
+            case 400, 404, 405, 410, 415, 501: return .unsupportedServer(http.statusCode)
+            case 401, 403: return .unauthorized(http.statusCode)
+            default: return .unavailable(http.statusCode)
+            }
+        } catch {
+            return .unavailable(0)
+        }
+    }
+
     private var warmed = Set<String>()
 
-    /// «Calienta» el servidor para una pista (resuelve claves y prepara el audio con una petición mínima), de modo que al
-    /// tocarla el primer byte llegue en ~0,15 s en vez de 0,4–2 s. Una vez por pista y variante.
+    /// «Calienta» el servidor para una pista: pedir la lista HLS nativa ya prepara el audio (el nodo la genera leyendo el
+    /// índice). Una vez por pista y variante. En nodos sin `layout=hls` (400/404) se calienta la ruta HLS de siempre.
     func warm(_ id: String, quality: String, spatial: String?) {
-        guard profile.hosted else { return }
-        let url = audioURL(id: id, quality: quality, spatial: spatial)
+        let audio = audioURL(id: id, quality: quality, spatial: spatial)
+        let url = hlsURL(from: audio)
+        let hosted = profile.hosted
         guard lock.withLock({ () -> Bool in
             if warmed.count > 2000 { warmed.removeAll() }
             return warmed.insert(url.absoluteString).inserted
-        }) else { return }
-        // El índice (64 KB) prepara la pista en el servidor y deja lista su lista HLS
-        HLSLoader.shared.warm(url)
+        }), (try? protectedSession(for: url)) != nil else { return }
+        Task.detached(priority: .utility) { [self] in
+            let status = await probeHLS(url, timeout: 15)
+            if case .unsupportedServer = status, hosted { HLSLoader.shared.warm(audio) }
+        }
     }
 
     /// Códec y bitrate reales de la variante servida (cabeceras de un HEAD).
