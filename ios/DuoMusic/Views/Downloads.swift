@@ -2,9 +2,7 @@ import SwiftUI
 
 @MainActor
 func saveOffline(_ tracks: [Track]) {
-    let count = OfflineCopies.shared.enqueue(tracks)
-    let message = count == 0 ? "Ya está en tus descargas" : (count == 1 ? "Canción en cola" : "\(count) canciones en cola")
-    Toast.shared.show(message, symbol: "arrow.down.circle")
+    OfflineCopies.shared.enqueue(tracks)
 }
 
 struct DownloadsView: View {
