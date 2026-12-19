@@ -10,6 +10,13 @@ func saveOffline(_ tracks: [Track]) {
 struct DownloadsView: View {
     @Bindable private var downloads = OfflineCopies.shared
     private var ready: [Track] { downloads.rows.filter { $0.phase == .ready }.map(\.track) }
+    private var pending: [OfflineCopy] { downloads.rows.filter { $0.phase != .ready } }
+
+    private func playlistRoute(_ id: String) -> Route {
+        if id == "liked" { return .librarySongs }
+        if id.contains(":") { return .playlist(id) }
+        return .local(id)
+    }
 
     var body: some View {
         List {
@@ -42,19 +49,18 @@ struct DownloadsView: View {
                 Section("Playlists sincronizadas"){
                     ForEach(downloads.lists){list in
                         let tracks=downloads.ready(list)
-                        Button{
-                            PlayerModel.shared.play(tracks,at:0,from:list.title)
-                        } label:{
+                        NavigationLink(value: playlistRoute(list.id)) {
                             HStack(spacing: 12) {
                                 PlaylistArt(tracks: tracks, seed: list.id, radius: 8, px: 160, cover: list.cover)
                                     .frame(width: 52, height: 52)
                                 VStack(alignment:.leading,spacing: 2){
-                                    Text(list.title).font(.headline).lineLimit(1)
+                                    Text(list.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
                                     Text("\(tracks.count) de \(list.ids.count) disponibles · \(qualityLabel(list.quality))")
                                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
                             }
-                        }.disabled(tracks.isEmpty).swipeActions{
+                        }
+                        .swipeActions{
                             Button("Desvincular"){downloads.unpin(list.id)}
                         }
                     }
@@ -66,44 +72,43 @@ struct DownloadsView: View {
                 }
             }
             if let warning = downloads.issue { Text(warning).foregroundStyle(.red) }
-            if downloads.rows.isEmpty {
+            if downloads.rows.isEmpty && downloads.lists.isEmpty {
                 ContentUnavailableView("Sin descargas", systemImage: "arrow.down.circle",
                     description: Text("Elige Descargar en una canción, álbum o playlist."))
             }
-            ForEach(downloads.rows) { item in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(item.track.title).font(.headline).lineLimit(2)
-                        Text(item.track.artist).foregroundStyle(.secondary).lineLimit(1)
-                        Text(state(item) + " · " + size(item.bytes)).font(.caption).foregroundStyle(.secondary)
-                        if item.phase == .running {
-                            if item.total > 0 {
-                                ProgressView(value: Double(item.bytes), total: Double(item.total))
-                            } else { ProgressView() }
+            if !pending.isEmpty {
+                Section("Descargas pendientes") {
+                    ForEach(pending) { item in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(item.track.title).font(.headline).lineLimit(2)
+                                Text(item.track.artist).foregroundStyle(.secondary).lineLimit(1)
+                                Text(state(item) + " · " + size(item.bytes)).font(.caption).foregroundStyle(.secondary)
+                                if item.phase == .running {
+                                    if item.total > 0 {
+                                        ProgressView(value: Double(item.bytes), total: Double(item.total))
+                                    } else { ProgressView() }
+                                }
+                            }
+                            Spacer()
+                            switch item.phase {
+                            case .failed, .paused:
+                                Button { downloads.retry(item.id) } label: {
+                                    Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+                                }.accessibilityLabel("Reanudar \(item.track.title)")
+                            case .ready:
+                                EmptyView()
+                            default:
+                                Button { downloads.pause(item.id) } label: {
+                                    Image(systemName: "pause.fill").frame(width: 44, height: 44)
+                                }.accessibilityLabel("Pausar \(item.track.title)")
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                        .swipeActions {
+                            Button("Quitar", role: .destructive) { downloads.remove([item.id]) }
                         }
                     }
-                    Spacer()
-                    switch item.phase {
-                    case .ready:
-                        Button {
-                            if let i = ready.firstIndex(where: { $0.id == item.id }) {
-                                PlayerModel.shared.play(ready, at: i, from: "Descargas")
-                            }
-                        } label: { Image(systemName: "play.fill").frame(width: 44, height: 44) }
-                        .accessibilityLabel("Reproducir \(item.track.title)")
-                    case .failed, .paused:
-                        Button { downloads.retry(item.id) } label: {
-                            Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Reanudar \(item.track.title)")
-                    default:
-                        Button { downloads.pause(item.id) } label: {
-                            Image(systemName: "pause.fill").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Pausar \(item.track.title)")
-                    }
-                }
-                .buttonStyle(.borderless)
-                .swipeActions {
-                    Button("Quitar", role: .destructive) { downloads.remove([item.id]) }
                 }
             }
             if !downloads.rows.isEmpty {
