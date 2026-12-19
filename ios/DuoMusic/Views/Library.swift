@@ -84,8 +84,8 @@ struct LibraryView: View {
                     row("Artistas", "music.mic", .libraryArtists)
                     row("Álbumes", "square.stack", .libraryAlbums)
                     if OfflineCopies.shared.enabled {
-                        rowLink("Descargas", "arrow.down.circle",
-                                badge: String(OfflineCopies.shared.rows.filter { $0.phase == .ready }.count)) { DownloadsView() }
+                        row("Descargas", "arrow.down.circle", .downloads,
+                            badge: String(OfflineCopies.shared.rows.filter { $0.phase == .ready }.count))
                     }
                     row("Favoritos", "star", .librarySongs, last: true)
                 }
@@ -145,9 +145,9 @@ struct LibraryView: View {
         .padding(.horizontal, 20).padding(.vertical, 12).contentShape(Rectangle())
     }
 
-    private func row(_ title: String, _ symbol: String, _ route: Route, last: Bool = false) -> some View {
+    private func row(_ title: String, _ symbol: String, _ route: Route, last: Bool = false, badge: String? = nil) -> some View {
         VStack(spacing: 0) {
-            NavigationLink(value: route) { rowLabel(title, symbol) }.buttonStyle(RowPress())
+            NavigationLink(value: route) { rowLabel(title, symbol, badge: badge) }.buttonStyle(RowPress())
             if !last { Divider().padding(.leading, 64) }
         }
     }

@@ -12,7 +12,7 @@ struct ShelfPayload: Hashable { var title: String; var items: [ShelfItem] }
 
 enum Route: Hashable {
     case album(String), artist(String), playlist(String), local(String)
-    case libraryPlaylists, libraryArtists, libraryAlbums, librarySongs
+    case libraryPlaylists, libraryArtists, libraryAlbums, librarySongs, downloads
     case seeAll(ShelfPayload)
     case topSongs(String, [Track])
     case artistSongs(id: String, name: String, top: [Track])

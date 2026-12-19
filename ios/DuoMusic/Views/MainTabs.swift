@@ -97,6 +97,7 @@ extension View {
             case .libraryArtists: LibraryArtistsView()
             case .libraryAlbums: LibraryAlbumsView()
             case .librarySongs: LocalPlaylistView(id: "liked")
+            case .downloads: DownloadsView()
             case .seeAll(let p): SeeAllView(payload: p)
             case .topSongs(let title, let tracks): SongListView(title: title, tracks: tracks)
             case .artistSongs(let id, let name, let top): ArtistSongsView(id: id, name: name, top: top)
