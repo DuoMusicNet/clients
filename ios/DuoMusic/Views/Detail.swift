@@ -200,7 +200,9 @@ private struct ArtistContent: View {
         let a = d.artist
         ScrollViewReader { proxy in
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 28) {
+            // VStack (no LazyVStack): los estantes horizontales con LazyHStack dentro de un LazyVStack provocaban un bucle
+            // de layout de SwiftUI al desplazar la ficha (hilo principal bloqueado / watchdog).
+            VStack(alignment: .leading, spacing: 28) {
                 VStack(spacing: 0) {
                     hero
                     header(a).padding(.top, -128)
@@ -253,11 +255,12 @@ private struct ArtistContent: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
             if abs(w - width) > 0.5 { width = w }      // sin umbral, cualquier fracción de punto re-layoutea la página
         }
-        .scrollEdgeEffectHidden(!scrolled, for: .top)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbarBackground(page, for: .navigationBar)
-        .toolbarBackgroundVisibility(scrolled ? .visible : .hidden, for: .navigationBar)
-        .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y > heroH - 110 } action: { _, v in withAnimation(.easeOut(duration: 0.2)) { scrolled = v } }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
+            let next = scrolled ? y > heroH - 170 : y > heroH - 110
+            if next != scrolled { scrolled = next }
+        }
         .toolbar {
             ToolbarItem(placement: .principal) { Text(a.name).font(.headline).foregroundStyle(.white).opacity(scrolled ? 1 : 0) }
         }
@@ -339,7 +342,10 @@ private struct ArtistContent: View {
                         .labelStyle(PlayLabel())
                         .frame(width: 168, height: 50)
                 }
-                .buttonStyle(.plain).glassEffect(.regular.tint(.white.opacity(0.18)).interactive(), in: Capsule())
+                .buttonStyle(.plain)
+                // Fondo translúcido propio en vez de glassEffect interactivo: dentro de este ScrollView disparaba
+                // un bucle de layout de SwiftUI con el hilo principal bloqueado.
+                .background(Color.white.opacity(0.18), in: Capsule())
                 .disabled(d.tracks.isEmpty)
                 .sensoryFeedback(.impact(weight: .light), trigger: playTaps)      // al pulsar, no en cada cambio de canción
                 let following = LibraryStore.shared.isFollowing(id)
@@ -365,7 +371,8 @@ private struct ArtistContent: View {
             Image(systemName: icon).font(.system(size: 19, weight: .semibold)).foregroundStyle(on ? Color.brand : .white)
                 .frame(width: 50, height: 50).contentTransition(.symbolEffect(.replace))
         }
-        .buttonStyle(.plain).glassEffect(.regular.interactive(), in: Circle())
+        .buttonStyle(.plain)
+        .background(Color.white.opacity(0.18), in: Circle())
         .accessibilityLabel(label)
     }
 }
