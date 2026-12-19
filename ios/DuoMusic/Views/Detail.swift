@@ -391,6 +391,7 @@ struct PlaylistView: View {
     private let lib = LibraryStore.shared
     /// Cambia cuando la cola crece (la selección de Lua se amplía en segundo plano).
     @State private var refreshTick = 0
+    @State private var askKeep = false
     /// Canciones que muestra la página, para saber si la colección del servidor ya tiene más.
     @State private var shownCount = 0
     /// ¿Es una selección de DJ Lua? Se amplía sola, así que la página se refresca sin tirar hacia abajo.
@@ -418,9 +419,34 @@ struct PlaylistView: View {
             }
             .onAppear { shownCount = p.tracks.count }
             .onChange(of: p.tracks.count) { _, count in shownCount = count }
+            .confirmationDialog("Descargar playlist", isPresented: $askKeep, titleVisibility: .visible) {
+                Button("Descargar") {
+                    let allowed = p.tracks.filter { OfflineCopies.shared.canDownload($0.id) }
+                    guard !allowed.isEmpty else {
+                        Toast.shared.show("Esta playlist no tiene canciones descargables en este servidor", symbol: "arrow.down.circle")
+                        return
+                    }
+                    OfflineCopies.shared.pin(id, title: p.title, tracks: p.tracks)
+                    Toast.shared.show("Playlist en cola para descargar", symbol: "arrow.down.circle")
+                }
+                Button("Cancelar", role: .cancel) {}
+            } message: {
+                if p.tracks.contains(where: { OfflineCopies.shared.canDownload($0.id) }) {
+                    Text("Se descargarán ahora las canciones permitidas. Las nuevas se guardarán al abrir la app con una red sin límite de datos. Se conservan las canciones que salgan de la lista.")
+                } else {
+                    Text("La fuente de esta playlist no permite descargas en este servidor.")
+                }
+            }
             .toolbar {
-                // Guardar en «Tu música» solo la referencia: al abrirla se leen sus canciones actuales
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if OfflineCopies.shared.enabled, !p.tracks.isEmpty {
+                        if OfflineCopies.shared.lists.contains(where: { $0.id == id }) {
+                            Button("Dejar de sincronizar", systemImage: "checkmark.icloud.fill") { OfflineCopies.shared.unpin(id) }
+                        } else {
+                            Button("Descargar", systemImage: "arrow.down.circle") { askKeep = true }
+                        }
+                    }
+                    // Guardar en «Tu música» solo la referencia: al abrirla se leen sus canciones actuales
                     let saved = lib.isSaved(playlist: id)
                     Button { lib.toggleSaved(PlaylistInfo(id: id, title: p.title, trackCount: p.tracks.count, coverUrl: cover)) } label: {
                         Image(systemName: saved ? "checkmark" : "plus").contentTransition(.symbolEffect(.replace))
@@ -542,10 +568,22 @@ struct LocalPlaylistView: View {
         .task(id: id) { if liked { await lib.sync() } else { await lib.loadPlaylist(id) } }
         .refreshable { if liked { await lib.sync(force: true) } else { await lib.sync(); await lib.loadPlaylist(id) } }
         .confirmationDialog("Descargar playlist", isPresented: $askKeep, titleVisibility: .visible) {
-            Button("Descargar") { OfflineCopies.shared.pin(id, title: title, tracks: tracks) }
+            Button("Descargar") {
+                let allowed = tracks.filter { OfflineCopies.shared.canDownload($0.id) }
+                guard !allowed.isEmpty else {
+                    Toast.shared.show("Esta playlist no tiene canciones descargables en este servidor", symbol: "arrow.down.circle")
+                    return
+                }
+                OfflineCopies.shared.pin(id, title: title, tracks: tracks)
+                Toast.shared.show("Playlist en cola para descargar", symbol: "arrow.down.circle")
+            }
             Button("Cancelar", role: .cancel) {}
         } message: {
-            Text("Se descargarán ahora las canciones permitidas. Las nuevas se guardarán al abrir la app con una red sin límite de datos. Se conservan las canciones que salgan de la lista.")
+            if tracks.contains(where: { OfflineCopies.shared.canDownload($0.id) }) {
+                Text("Se descargarán ahora las canciones permitidas. Las nuevas se guardarán al abrir la app con una red sin límite de datos. Se conservan las canciones que salgan de la lista.")
+            } else {
+                Text("La fuente de esta playlist no permite descargas en este servidor.")
+            }
         }
         .toolbar {
             if !ordering, OfflineCopies.shared.enabled, (!tracks.isEmpty || liked) {
