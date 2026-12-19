@@ -64,8 +64,6 @@ struct DownloadsView: View {
                     }
                     Toggle("Sincronizar en segundo plano",isOn:Binding(
                         get:{downloads.background},set:downloads.allowBackground))
-                    Text("iOS decide cuándo actualizar tus listas. Se usan redes sin límite de datos, con espacio y batería suficientes.")
-                        .font(.footnote).foregroundStyle(.secondary)
                     Button("Sincronizar ahora"){LibraryStore.shared.refreshCopies(manual:true)}
                 }
             }

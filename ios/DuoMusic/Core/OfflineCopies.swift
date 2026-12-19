@@ -101,8 +101,9 @@ final class OfflineCopies {
     private var downloadable: Set<String>?
     private(set) var space: Int64?
     @ObservationIgnored private var serial = 0
-    @ObservationIgnored private var work: Task<Void, Never>?
-    @ObservationIgnored private var currentId: String?
+    private struct Worker { let token: UUID; let task: Task<Void, Never> }
+    @ObservationIgnored private var workers: [String: Worker] = [:]
+    private let maxConcurrent: Int
     @ObservationIgnored private var client: URLSession?
     @ObservationIgnored private var owner = ""
     @ObservationIgnored private var profile = MusicProfile()
@@ -110,9 +111,10 @@ final class OfflineCopies {
     private var directory: URL { base.appendingPathComponent(owner, isDirectory: true) }
     private var index: URL { directory.appendingPathComponent("tracks.json") }
 
-    init(base: URL? = nil) {
+    init(base: URL? = nil, maxConcurrent: Int = 3) {
         self.base = base ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("OfflineAudio", isDirectory: true)
+        self.maxConcurrent = max(1, maxConcurrent)
     }
 
     private func url(_ id: String, _ ext: String) -> URL {
@@ -129,9 +131,8 @@ final class OfflineCopies {
         #endif
         background=false
         serial += 1
-        work?.cancel()
-        work = nil
-        currentId = nil
+        for w in workers.values { w.task.cancel() }
+        workers.removeAll()
         owner = ""
         client = nil
         rows = []
@@ -155,17 +156,17 @@ final class OfflineCopies {
         }
         if listsChanged { persistLists() }
         guard canConvert else { return }
-        var rowsChanged = false, cancelCurrent = false
+        var rowsChanged = false
         for i in rows.indices where rows[i].phase != .ready && rows[i].quality != q {
+            let id = rows[i].id
+            cancelWorker(id)
             rows[i].quality = q
             rows[i].bytes = 0; rows[i].total = 0; rows[i].validator = nil
             rows[i].problem = nil
             rows[i].phase = .queued
             rows[i].automatic = nil        // la elección manual manda aunque estuviera esperando red sin límite
             rowsChanged = true
-            if rows[i].id == currentId { cancelCurrent = true }
         }
-        if cancelCurrent { cancelTransfer() }
         if rowsChanged { save(); start() }
     }
     func attach(_ selected: MusicProfile, user: String, client: URLSession) {
@@ -272,7 +273,7 @@ final class OfflineCopies {
         guard let i = rows.firstIndex(where: { $0.id == id && [.queued,.running].contains($0.phase) }) else { return }
         rows[i].phase = .paused
         rows[i].automatic = nil
-        if currentId == id { cancelTransfer() }
+        cancelWorker(id)
         save(); start()
     }
     func retry(_ id: String) {
@@ -284,7 +285,8 @@ final class OfflineCopies {
     }
     func pauseAll() {
         guard enabled else { return }
-        cancelTransfer()
+        for w in workers.values { w.task.cancel() }
+        workers.removeAll()
         for i in rows.indices where rows[i].phase == .running || rows[i].phase == .queued {
             rows[i].phase = .paused
             rows[i].automatic = nil
@@ -303,7 +305,8 @@ final class OfflineCopies {
     }
     func interruptAutomatic(disable:Bool=false){
         guard enabled else{return}
-        if let currentId,rows.contains(where:{$0.id==currentId && $0.automatic==true}) {cancelTransfer()}
+        let automaticIds = workers.keys.filter { id in rows.contains(where: { $0.id == id && $0.automatic == true }) }
+        for id in automaticIds { cancelWorker(id) }
         for i in rows.indices where rows[i].automatic==true && rows[i].phase != .ready {
             rows[i].phase = .paused
             if disable {rows[i].automatic=nil}
@@ -331,13 +334,12 @@ final class OfflineCopies {
         return !Task.isCancelled && account==owner && background &&
             !rows.contains(where:{$0.automatic==true && $0.phase == .failed})
     }
-    private func cancelTransfer() {
-        serial += 1
-        work?.cancel(); work = nil
-        currentId = nil
+    private func cancelWorker(_ id: String) {
+        workers[id]?.task.cancel()
+        workers[id] = nil
     }
     func remove(_ ids: Set<String>) {
-        if let currentId, ids.contains(currentId) { cancelTransfer() }
+        for id in ids { cancelWorker(id) }
         rows = rows.filter { item in
             guard ids.contains(item.id) else { return true }
             for ext in [item.suffix,"part"] {
@@ -352,28 +354,32 @@ final class OfflineCopies {
         save(); start()
     }
     private func start() {
-        guard enabled, work == nil, let client,
-              let i = rows.firstIndex(where: { $0.phase == .queued }) else { return }
-        let ticket = serial
-        rows[i].phase = .running
-        let item = rows[i]
-        currentId = item.id
-        work = Task {
-            do {
-                try await transfer(item, client: client, ticket: ticket)
-            } catch {
-                if ticket == serial, let j = rows.firstIndex(where: { $0.id == item.id }) {
-                    rows[j].phase = .failed
-                    rows[j].problem = (error as? OfflineError)?.message ?? "Se interrumpió la descarga"
-                    save()
+        guard enabled, let client else { return }
+        while workers.count < maxConcurrent,
+              let i = rows.firstIndex(where: { $0.phase == .queued && workers[$0.id] == nil }) {
+            let item = rows[i]
+            let id = item.id
+            let ticket = serial
+            let token = UUID()
+            rows[i].phase = .running
+            let task = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.transfer(item, client: client, ticket: ticket)
+                } catch {
+                    if !Task.isCancelled, ticket == self.serial,
+                       let j = self.rows.firstIndex(where: { $0.id == id }) {
+                        self.rows[j].phase = .failed
+                        self.rows[j].problem = (error as? OfflineError)?.message ?? "Se interrumpió la descarga"
+                        self.save()
+                    }
                 }
+                guard ticket == self.serial, self.workers[id]?.token == token else { return }
+                self.workers[id] = nil
+                self.refreshSpace()
+                self.start()
             }
-            if ticket == serial {
-                refreshSpace()
-                work = nil
-                currentId = nil
-                start()
-            }
+            workers[id] = Worker(token: token, task: task)
         }
     }
 

@@ -35,6 +35,31 @@ private final class FakeMusic: URLProtocol, @unchecked Sendable {
 
 @main
 struct OfflineCopiesTests {
+    private final class FakeSlow: URLProtocol, @unchecked Sendable {
+        private static let lock = NSLock()
+        private static var active = 0, peak = 0
+        static var maxActive: Int { lock.withLock { peak } }
+        static func reset() { lock.withLock { active = 0; peak = 0 } }
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() {}
+        override func startLoading() {
+            let url = request.url!
+            Self.lock.withLock { Self.active += 1; if Self.active > Self.peak { Self.peak = Self.active } }
+            let payload = Data(repeating: 7, count: 8 * 1024)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self else { return }
+                Self.lock.withLock { Self.active -= 1 }
+                let headers = ["Content-Type":"audio/mpeg", "Content-Length":"\(payload.count)", "ETag":"\"slow\"",
+                               "X-Audio-Codec":"mp3", "X-Audio-Bitrate":"128"]
+                let result = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+                self.client?.urlProtocol(self, didReceive: result, cacheStoragePolicy: .notAllowed)
+                self.client?.urlProtocol(self, didLoad: payload)
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+    }
+
     @MainActor static func main() async throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -43,7 +68,7 @@ struct OfflineCopiesTests {
         config.protocolClasses = [FakeMusic.self]
         let client = URLSession(configuration: config)
         defer { client.invalidateAndCancel() }
-        let library = OfflineCopies(base: tmp)
+        let library = OfflineCopies(base: tmp, maxConcurrent: 1)
         library.attach(profile, user: "alex", client: client)
         precondition(library.enabled)
         let legacyList = Data(#"[{"id":"amazon:sp_x","title":"This Is","ids":["amazon:a"],"quality":"original"}]"#.utf8)
@@ -124,6 +149,25 @@ struct OfflineCopiesTests {
         precondition(library.lists.isEmpty && !library.background)
         library.remove([t.id])
         precondition(library.rows.isEmpty && !FileManager.default.fileExists(atPath:item.file.path))
-        print("OK · pause after 4 MiB, restart, If-Range resume, atomic copy, module opt-in, user permissions and removal")
+        // Por defecto se descargan 3 pistas a la vez.
+        let tmp2 = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: tmp2) }
+        let config2 = URLSessionConfiguration.ephemeral
+        config2.protocolClasses = [FakeSlow.self]
+        let client2 = URLSession(configuration: config2)
+        defer { client2.invalidateAndCancel() }
+        FakeSlow.reset()
+        let parallel = OfflineCopies(base: tmp2)
+        parallel.attach(profile, user: "alex", client: client2)
+        parallel.inventory(sources, account: profile.key(for: "alex"))
+        let batch = (1...5).map { Track(id: "local:p\($0)", title: "Pista \($0)") }
+        precondition(parallel.enqueue(batch) == 5)
+        for _ in 0..<200 {
+            if parallel.rows.allSatisfy({ $0.phase == .ready }) { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        precondition(parallel.rows.allSatisfy { $0.phase == .ready })
+        precondition(FakeSlow.maxActive == 3)
+        print("OK · pause after 4 MiB, restart, If-Range resume, atomic copy, module opt-in, user permissions, removal and 3 parallel downloads")
     }
 }
