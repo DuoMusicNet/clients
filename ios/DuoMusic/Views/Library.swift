@@ -78,28 +78,14 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(spacing: 0) {
                     if API.shared.profile.issuer != nil {
-                        NavigationLink { CommunityView() } label: {
-                            HStack {
-                                Label("Comunidad", systemImage:"person.2").font(.title3)
-                                Spacer()
-                                Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                            }.padding(.horizontal,20).padding(.vertical,12).contentShape(Rectangle())
-                        }.buttonStyle(RowPress())
-                        Divider().padding(.leading,64)
+                        rowLink("Comunidad", "person.2") { CommunityView() }
                     }
                     row("Listas de reproducción", "music.note.list", .libraryPlaylists)
                     row("Artistas", "music.mic", .libraryArtists)
                     row("Álbumes", "square.stack", .libraryAlbums)
                     if OfflineCopies.shared.enabled {
-                        NavigationLink { DownloadsView() } label: {
-                            HStack {
-                                Label("Descargas", systemImage: "arrow.down.circle").font(.title3)
-                                Spacer()
-                                Text(String(OfflineCopies.shared.rows.filter { $0.phase == .ready }.count)).foregroundStyle(.secondary)
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                            }.padding(.horizontal, 20).padding(.vertical, 12).contentShape(Rectangle())
-                        }.buttonStyle(RowPress())
-                        Divider().padding(.leading, 64)
+                        rowLink("Descargas", "arrow.down.circle",
+                                badge: String(OfflineCopies.shared.rows.filter { $0.phase == .ready }.count)) { DownloadsView() }
                     }
                     row("Favoritos", "star", .librarySongs, last: true)
                 }
@@ -147,18 +133,31 @@ struct LibraryView: View {
         .tabsHeader()
     }
 
+    /// Contenido común de las filas de la cabecera de Biblioteca: todas con el mismo icono, tipografía, margen y cheurón.
+    private func rowLabel(_ title: String, _ symbol: String, badge: String? = nil) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol).font(.title3).foregroundStyle(Color.accentColor).frame(width: 30)
+            Text(title).font(.title3).foregroundStyle(.primary)
+            Spacer()
+            if let badge { Text(badge).foregroundStyle(.secondary) }
+            Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 12).contentShape(Rectangle())
+    }
+
     private func row(_ title: String, _ symbol: String, _ route: Route, last: Bool = false) -> some View {
         VStack(spacing: 0) {
-            NavigationLink(value: route) {
-                HStack(spacing: 14) {
-                    Image(systemName: symbol).font(.title3).foregroundStyle(Color.accentColor).frame(width: 30)
-                    Text(title).font(.title3).foregroundStyle(.primary)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 20).padding(.vertical, 12).contentShape(Rectangle())
-            }.buttonStyle(RowPress())
+            NavigationLink(value: route) { rowLabel(title, symbol) }.buttonStyle(RowPress())
             if !last { Divider().padding(.leading, 64) }
+        }
+    }
+
+    /// Fila con destino propio (Comunidad, Descargas): mismo aspecto que las filas de rutas del catálogo.
+    private func rowLink<Destination: View>(_ title: String, _ symbol: String, badge: String? = nil,
+                                            @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        VStack(spacing: 0) {
+            NavigationLink { destination() } label: { rowLabel(title, symbol, badge: badge) }.buttonStyle(RowPress())
+            Divider().padding(.leading, 64)
         }
     }
 }
