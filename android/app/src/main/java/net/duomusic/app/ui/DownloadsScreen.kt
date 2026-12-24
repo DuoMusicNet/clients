@@ -22,35 +22,13 @@ private fun size(n: Long) = when {
     else -> "${n / 1024} KiB"
 }
 
-@Composable
-fun DownloadsRow(app: AppState) {
-    val items by app.downloads.entries.collectAsState()
-    val count = items.values.count { it.state == CopyState.Ready }
-    Surface(
-        onClick = { app.push(Screen.Downloads) },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.primaryContainer
-    ) {
-        Row(Modifier.padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Download, null, Modifier.size(28.dp))
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Descargas", style = MaterialTheme.typography.titleMedium)
-                Text(if (count == 0) "Música sin conexión" else if (count == 1) "1 canción guardada" else "$count canciones guardadas",
-                    style = MaterialTheme.typography.bodyMedium)
-            }
-            if (items.values.any { it.state == CopyState.Running }) CircularProgressIndicator(Modifier.size(24.dp))
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(app: AppState, retry: (() -> Unit)? = null) {
     val entries by app.downloads.entries.collectAsState()
     val space by app.downloads.availableSpace.collectAsState()
     val complete = entries.values.filter { it.state == CopyState.Ready }.map { it.track }
+    val pending = entries.values.filter { it.state != CopyState.Ready }
     var clear by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().duoBackdrop().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(end=12.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -74,11 +52,11 @@ fun DownloadsScreen(app: AppState, retry: (() -> Unit)? = null) {
                         style=MaterialTheme.typography.bodyMedium, color=MaterialTheme.colorScheme.onSurfaceVariant)
                     space?.let { Text(size(it)+" libres, aproximadamente", style=MaterialTheme.typography.bodySmall) }
                     if (retry == null && app.api.session.access.transcode) {
-                        Text("Próximas descargas · Original o MP3 en kbps", style=MaterialTheme.typography.labelLarge)
+                        Text("Calidad de descarga · Original o MP4 en kbps", style=MaterialTheme.typography.labelLarge)
                         FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                             for (q in listOf("original","320","192","128")) FilterChip(
                                 selected=app.downloadQuality==q,
-                                onClick={app.downloadQuality=q},
+                                onClick={app.setDownloadQuality(q)},
                                 label={Text(if (q=="original") "Original" else q)}
                             )
                         }
@@ -100,13 +78,18 @@ fun DownloadsScreen(app: AppState, retry: (() -> Unit)? = null) {
                         Text("Playlists sincronizadas",style=MaterialTheme.typography.titleMedium)
                         for(list in app.copies.lists){
                             val ready=list.ready(entries)
-                            Row(verticalAlignment=Alignment.CenterVertically){
+                            val quality=if(list.quality=="original") "Original" else "${list.quality} kbps"
+                            Row(Modifier.fillMaxWidth().clickable {
+                                app.push(if(':' in list.id) Screen.Playlist(list.id,list.title) else Screen.Local(list.id))
+                            },verticalAlignment=Alignment.CenterVertically){
+                                Cover(list.cover,list.id,Modifier.size(48.dp),radius=10.dp)
+                                Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)){
-                                    Text(list.title, maxLines=1)
-                                    Text("${ready.size} de ${list.tracks.size} disponibles",style=MaterialTheme.typography.bodySmall)
+                                    Text(list.title, maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    Text("${ready.size} de ${list.tracks.size} disponibles · $quality",style=MaterialTheme.typography.bodySmall)
                                 }
                                 IconButton({app.player.play(ready,0)},enabled=ready.isNotEmpty()){Icon(Icons.Default.PlayArrow,"Reproducir ${list.title}")}
-                                if(retry==null)TextButton({app.copies.stop(list.id)}){Text("Desvincular")}
+                                if(retry==null)IconButton({app.stopDownloadingPlaylist(list.id)}){Icon(Icons.Default.Close,"Dejar de sincronizar")}
                             }
                         }
                         if(retry==null) Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()) {
@@ -123,11 +106,10 @@ fun DownloadsScreen(app: AppState, retry: (() -> Unit)? = null) {
                     if (entries.isEmpty() && retry == null) Text("Elige Descargar en el menú de una canción o en un álbum o playlist. Se guardará en este perfil.")
                 }
             }
-            items(entries.values.toList(),key={it.track.id}) { item ->
+            if(pending.isNotEmpty()) item { Text("Descargas pendientes",Modifier.padding(16.dp),style=MaterialTheme.typography.titleMedium) }
+            items(pending,key={it.track.id}) { item ->
                 val t = item.track
-                val isReady = item.state==CopyState.Ready
-                val pick = { app.player.play(complete, complete.indexOfFirst { it.id==t.id }.coerceAtLeast(0)) }
-                Row(Modifier.fillMaxWidth().clickable(enabled=isReady,onClick=pick).padding(start=16.dp,end=4.dp,top=10.dp,bottom=10.dp),
+                Row(Modifier.fillMaxWidth().padding(start=16.dp,end=4.dp,top=10.dp,bottom=10.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                         Text(t.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
@@ -135,7 +117,8 @@ fun DownloadsScreen(app: AppState, retry: (() -> Unit)? = null) {
                             CopyState.Queued -> "En cola"
                             CopyState.Paused -> "En pausa"
                             CopyState.Running -> "Descargando"
-                            CopyState.Ready -> if(item.quality=="original") "Original" else "MP3 · ${item.quality}"
+                            CopyState.Ready -> item.codec.ifBlank { item.suffix }.uppercase() +
+                                if(item.bitrate>0) " · ${item.bitrate} kbps" else ""
                             CopyState.Error -> item.error
                         }
                         Text(listOf(t.artist,state,size(item.bytes)).filter(String::isNotEmpty).joinToString(" · "),
@@ -146,7 +129,7 @@ fun DownloadsScreen(app: AppState, retry: (() -> Unit)? = null) {
                         }
                     }
                     when(item.state){
-                        CopyState.Ready -> IconButton(pick){ Icon(Icons.Default.PlayArrow,"Reproducir ${t.title}") }
+                        CopyState.Ready -> Unit
                         CopyState.Paused, CopyState.Error -> IconButton({ app.downloads.enqueue(listOf(t),item.quality) }){ Icon(Icons.Default.Refresh,"Reanudar ${t.title}") }
                         else -> IconButton({app.downloads.pause(t.id)}){ Icon(Icons.Default.Pause,"Pausar ${t.title}") }
                     }
@@ -162,22 +145,13 @@ fun DownloadsScreen(app: AppState, retry: (() -> Unit)? = null) {
 }
 
 @Composable
-internal fun KeepPlaylist(app:AppState,id:String,title:String,tracks:List<net.duomusic.app.data.Track>){
+internal fun KeepPlaylist(app:AppState,id:String,title:String,tracks:List<net.duomusic.app.data.Track>,cover:String?=null){
     if(!app.downloads.allowed)return
-    val current=app.copies.lists.any{it.id==id}
-    var confirm by remember(id){mutableStateOf(false)}
+    val current=app.isPlaylistDownloaded(id)
     Box(Modifier.fillMaxWidth().padding(8.dp),Alignment.Center){
         OutlinedButton({
-            if(current){app.copies.stop(id);app.message=app.copies.status}
-            else confirm=true
-        }){Text(if(current)"Dejar de sincronizar" else "Mantener sin conexión")}
+            if(current)app.stopDownloadingPlaylist(id)
+            else app.downloadPlaylist(id,title,tracks,cover)
+        }){Text(if(current)"Dejar de sincronizar" else "Descargar")}
     }
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Mantener sin conexión")},
-        text={Text("Se descargarán ahora las canciones permitidas de «$title». Las nuevas se guardarán al abrir la app con una red sin límite de datos. Se conservan las canciones que salgan de la lista.")},
-        confirmButton={TextButton({
-            confirm=false
-            app.copies.pin(id,title,app.downloadQuality,tracks.filter(app::canDownload))
-            app.message=app.copies.status
-        }){Text("Guardar y sincronizar")}},
-        dismissButton={TextButton({confirm=false}){Text("Cancelar")}})
 }

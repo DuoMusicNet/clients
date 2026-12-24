@@ -15,5 +15,7 @@ import kotlinx.serialization.Serializable
         fun local(id: String, title: String) = PlayOrigin("local", id, title)
         fun liked() = PlayOrigin("liked", "liked", "Canciones que te gustan")
         fun ai(id: String, title: String) = PlayOrigin("ai", id, title)
+        /** Selección local de DJ Lua (servidor Rust); el contenido vive en `LuaMixes`. */
+        fun lua(id: String, title: String) = PlayOrigin("lua", id, title)
     }
 }

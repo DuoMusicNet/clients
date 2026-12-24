@@ -11,9 +11,7 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Reproducción de pistas de DuoMusic (Core v1): audio progresivo `GET /api/v1/audio/{id}`.
- * El servidor entrega el fMP4 ya descifrado (FLAC, Opus, AAC o E‑AC‑3) con `Range`, así que el dispositivo
- * no necesita DRM. El Bearer lo añade el interceptor del cliente OkHttp compartido, también en HEAD y Range.
+ * La fuente elige DASH o audio progresivo. El interceptor OkHttp compartido añade el Bearer.
  *
  * Los MediaItem llevan `duomusic://t/<id>`: la calidad (Wi‑Fi o datos) y el espacial se deciden al abrir la pista.
  */
@@ -54,6 +52,13 @@ object Playback {
             uri.getQueryParameter("layout") ?: "1", api.profileKey, api.session.access.transcode).joinToString("|")
     }
 
+    internal fun options(u: Uri): PlaybackOptions {
+        val api = DuoApp.instance.api
+        val q = u.getQueryParameter("quality").let { if (it == null || it == "auto") api.currentQuality() else it }
+        val sp = u.getQueryParameter("spatial").let { if (it == "auto") api.spatialEnabled else it == "1" }
+        return playbackOptions(q, api.session.access.transcode, sp)
+    }
+
     val resolver = object : ResolvingDataSource.Resolver {
         override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
             val u = dataSpec.uri
@@ -68,9 +73,8 @@ object Playback {
                 return dataSpec.buildUpon().setUri(Uri.fromFile(file)).setKey(null).build()
             }
             // «auto» = decidir ahora según la red (Wi‑Fi o datos) y los ajustes
-            val q = u.getQueryParameter("quality").let { if (it == null || it == "auto") api.currentQuality() else it }
-            val sp = u.getQueryParameter("spatial").let { if (it == "auto") api.spatialEnabled else it == "1" }
-            val url = api.audioUrl(id, q, sp, upcoming.filter { it != id })
+            val options = options(u)
+            val url = api.audioUrl(id, options.quality, options.spatial == true, upcoming.filter { it != id })
             if (DuoApp.instance.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) android.util.Log.d("Audio", "origen ${Uri.parse(url).host}")   // solo depuración, sin ruta ni credenciales
             return dataSpec.buildUpon().setUri(Uri.parse(url)).setKey(cacheKey(Uri.parse(url))).build()
         }

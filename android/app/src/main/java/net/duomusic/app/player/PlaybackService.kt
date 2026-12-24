@@ -41,9 +41,10 @@ class PlaybackService : MediaLibraryService() {
             .setTargetBufferBytes(96 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+        val playbackSources = PlaybackSources(DefaultMediaSourceFactory(http, Fmp4SeekingExtractorsFactory(sources)), network)
         val player = ExoPlayer.Builder(this)
             .setLoadControl(load)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http, Fmp4SeekingExtractorsFactory(sources)))
+            .setMediaSourceFactory(playbackSources)
             .setAudioAttributes(AudioAttributes.Builder().setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).setUsage(C.USAGE_MEDIA).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -58,6 +59,7 @@ class PlaybackService : MediaLibraryService() {
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
         )
         player.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) = playbackSources.retry(player, error)
             override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) { Playback.updateNear(player); autoplay?.refresh() }
             override fun onTimelineChanged(t: androidx.media3.common.Timeline, reason: Int) { Playback.updateNear(player); autoplay?.refresh() }
             override fun onShuffleModeEnabledChanged(on: Boolean) { Playback.updateNear(player); autoplay?.refresh() }

@@ -45,8 +45,8 @@ fun seedColors(seed: String): Brush {
  * Las carátulas llegan en resolución original (cientos de KB). Para miniaturas se pide a la CDN
  * una versión del tamaño necesario (Amazon: `._SL<px>_`, Deezer: `<px>x<px>`), 10× más ligera.
  */
-fun thumb(url: String, px: Int): String {
-    if (net.duomusic.app.DuoApp.instance.api.standalone) return net.duomusic.app.DuoApp.instance.api.artwork(url)
+fun thumb(raw: String, px: Int): String {
+    val url = net.duomusic.app.DuoApp.instance.api.artwork(raw)
     if (px <= 0) return url                       // 0 = imagen original (máxima calidad)
     Regex("^(https://m\\.media-amazon\\.com/images/I/[^./]+)\\.(jpg|png)$").find(url)?.let { return "${it.groupValues[1]}._SL${px}_.${it.groupValues[2]}" }
     Regex("^(https://[^/]*mzstatic\\.com/.*/)\\d+x\\d+(bb|ac|cc|sr)\\.(jpg|png)$").find(url)?.let { return "${it.groupValues[1]}${px}x${px}${it.groupValues[2]}.${it.groupValues[3]}" }   // Apple Music (bb|ac|cc|sr)
@@ -190,6 +190,7 @@ fun TrackRow(
             DuoMenu(menu, { menu = false }) {
                 DuoMenuItem("Reproducir a continuación", Icons.AutoMirrored.Filled.PlaylistPlay) { menu = false; app.player.addNext(t); app.message = "Se reproducirá a continuación" }
                 if (app.api.personalizationAvailable) DuoMenuItem("Crear radio de esta canción", Icons.Filled.Radio) { menu = false; app.player.startRadio(t); app.message = "Preparando radio…" }
+                if (app.api.session.profile.djLua == true) DuoMenuItem("Pídeselo a DJ Lua", Icons.Filled.AutoAwesome) { menu = false; LuaFeed.seed = t; app.push(Screen.DjLua) }
                 DuoMenuItem("Añadir a la cola", Icons.AutoMirrored.Filled.QueueMusic) { menu = false; app.player.addToQueue(t); app.message = "Añadida a la cola" }
                 DuoMenuItem("Añadir a playlist", Icons.AutoMirrored.Filled.PlaylistAdd) { menu = false; pick = true }
                 if (app.canDownload(t)) DuoMenuItem("Descargar", Icons.Filled.Download) {
@@ -305,11 +306,20 @@ fun Hero(kind: String, title: String, sub: String, url: String?, seed: String, r
 }
 
 @Composable
-fun PlayActions(onPlay: () -> Unit, onShuffle: () -> Unit, onDownload: (() -> Unit)? = null) {
+fun PlayActions(onPlay: () -> Unit, onShuffle: () -> Unit, onDownload: (() -> Unit)? = null, albumMenu: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
         FilledIconButton(onPlay, Modifier.size(64.dp)) { Icon(Icons.Filled.PlayArrow, "Reproducir", Modifier.size(36.dp)) }
         FilledTonalIconButton(onShuffle, Modifier.size(52.dp)) { Icon(Icons.Filled.Shuffle, "Aleatorio") }
-        if (onDownload != null) FilledTonalIconButton(onDownload, Modifier.size(52.dp)) { Icon(Icons.Filled.Download, "Descargar lista") }
+        if (onDownload != null && albumMenu) Box {
+            var menu by remember { mutableStateOf(false) }
+            IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Más opciones del álbum") }
+            DuoMenu(menu, { menu = false }) {
+                DuoMenuItem("Reproducir", Icons.Filled.PlayArrow) { menu = false; onPlay() }
+                DuoMenuItem("Aleatorio", Icons.Filled.Shuffle) { menu = false; onShuffle() }
+                HorizontalDivider()
+                DuoMenuItem("Descargar", Icons.Filled.Download) { menu = false; onDownload() }
+            }
+        } else if (onDownload != null) FilledTonalIconButton(onDownload, Modifier.size(52.dp)) { Icon(Icons.Filled.Download, "Descargar lista") }
     }
 }
 

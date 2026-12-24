@@ -12,6 +12,8 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import coil.imageLoader
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -45,9 +47,6 @@ class Api(private val ctx: Context) {
     val historyEnabled get() = session.profile.history && prefs.getBoolean("uploadListens_$profileKey", true)
     val personalizationAvailable get() = session.profile.personalization
     val hosted get() = !standalone && server == HOSTED_SERVER
-    var source: String
-        get() = if (standalone) prefs.getString("source_$profileKey",null).orEmpty() else ""
-        set(value) { prefs.edit().putString("source_$profileKey",value).apply() }
     suspend fun resumePlayback(): JSONObject? {
         val result = JSONObject(get(url("playback/resume")))
         return if (result.optString("playbackMode") == "single") result.optJSONObject("snapshot") else null
@@ -57,6 +56,7 @@ class Api(private val ctx: Context) {
     fun applyInventory(revision: String) = synchronized(sessionLock) {
         if (inventory != revision) {
             inventory = revision
+            descriptors.clear()
             cache.clear()
             catalogCache.cancelPending()
         }
@@ -69,10 +69,14 @@ class Api(private val ctx: Context) {
     val sessionChanges = changes.asStateFlow()
     private val catalogCache = CatalogCache(java.io.File(ctx.cacheDir, "catalog-v1"), CoroutineScope(SupervisorJob() + Dispatchers.IO))
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     private fun changedSession() {
         generation++
+        descriptors.clear()
         inventory = ""
         cache.clear(); motionCache.clear(); lyricsCache.clear(); noLyricsAt.clear()
+        ctx.imageLoader.memoryCache?.clear()
+        ctx.imageLoader.diskCache?.clear()
         catalogCache.cancelPending()
         net.duomusic.app.player.Playback.info.clear()
         net.duomusic.app.player.Playback.upcoming=emptyList()
@@ -107,10 +111,23 @@ class Api(private val ctx: Context) {
         .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 
-    fun artwork(value: String): String {
-        if (!standalone || value.isEmpty()) return value
-        val path = runCatching { server.toHttpUrl().resolve(value)?.encodedPath }.getOrNull() ?: return ""
-        return if (path.matches(Regex("/api/v1/catalog/artwork/[A-Za-z0-9_%:-]+"))) server+path else ""
+    fun artwork(value: String): String = mediaUrl(value)
+
+    fun mediaUrl(value: String): String {
+        val raw = value.trim()
+        if (raw.isEmpty() || raw.any { it <= ' ' || it == '\\' || it == '\u007f' }) return ""
+        val profile = session.profile
+        val absolute = when {
+            raw.startsWith("//") -> return ""
+            raw.startsWith("/") -> (if (profile.standalone) profile.origin else profile.media) + raw
+            raw.startsWith("https://") -> raw
+            else -> return ""
+        }
+        val url = absolute.toHttpUrlOrNull() ?: return ""
+        val authority = absolute.substringAfter("://").takeWhile { it !in "/?#" }
+        if (!url.isHttps || authority.isEmpty() || '@' in authority || url.username.isNotEmpty() || url.password.isNotEmpty()) return ""
+        if (url.host == profile.origin.toHttpUrlOrNull()?.host && !profile.accepts(url)) return ""
+        return absolute
     }
 
     var autoplay: Boolean
@@ -131,8 +148,8 @@ class Api(private val ctx: Context) {
         get() = prefs.getBoolean("atmosForced", false)
         set(v) = prefs.edit().putBoolean("atmosForced", v).apply()
     val atmosSupported: Boolean get() = atmosHardware || atmosForced
-    /** Espacial efectivo: ajuste del usuario Y soporte del dispositivo. */
-    val spatialEnabled: Boolean get() = !standalone && spatial && atmosSupported
+    /** Espacial efectivo: ajuste del usuario Y soporte del dispositivo. El servidor nuevo admite `spatial` también en servidores propios. */
+    val spatialEnabled: Boolean get() = spatial && atmosSupported
 
     /** Calidad en Wi‑Fi (red sin tarificar). Hereda el antiguo ajuste único. Instalaciones nuevas: 320 (como iOS). */
     var qualityWifi: String
@@ -150,43 +167,83 @@ class Api(private val ctx: Context) {
     }
     /** Carátulas animadas (vídeo en bucle en el reproductor). */
     var animatedCovers: Boolean
-        get() = !standalone && prefs.getBoolean("animatedCovers", true)
+        get() = prefs.getBoolean("animatedCovers", true)
         set(v) = prefs.edit().putBoolean("animatedCovers", v).apply()
+    var motionOnCellular: Boolean
+        get() = prefs.getBoolean("motionOnCellular", true)
+        set(v) = prefs.edit().putBoolean("motionOnCellular", v).apply()
     val isMetered: Boolean get() = (ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).isActiveNetworkMetered
     var spatial: Boolean
         get() = prefs.getBoolean("spatial", false)
         set(v) = prefs.edit().putBoolean("spatial", v).apply()
 
     val base get() = "$server/api/v1"
+    private val descriptors = linkedMapOf<String, Pair<Long, PlaybackDescriptor>>()
+
+    suspend fun playback(trackId: String, quality: String, format: String? = null, layout: String? = null,
+                         spatial: Boolean? = null): PlaybackDescriptor = withContext(Dispatchers.IO) {
+        val gen = generation
+        val body = JSONObject().put("trackId", trackId).put("quality", quality).apply {
+            format?.let { put("format", it) }
+            layout?.let { put("layout", it) }
+            if (spatial == true) put("spatial", true)
+        }.toString()
+        val key = "$gen:$inventory:$profileKey:${session.access.transcode}:$body"
+        synchronized(sessionLock) {
+            descriptors[key]?.let { if (android.os.SystemClock.elapsedRealtime() - it.first < 300_000) return@withContext it.second }
+        }
+        val request = Request.Builder().url(url("playback")).post(body.toRequestBody(JSON_TYPE)).build()
+        val raw = kotlinx.coroutines.suspendCancellableCoroutine<String> { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = continuation.resumeWith(Result.failure(e))
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    continuation.resumeWith(runCatching {
+                        response.use { r -> r.body?.string().orEmpty().also { check(r.code, it) } }
+                    })
+                }
+            })
+        }
+        val result = json.decodeFromString<PlaybackDescriptor>(raw)
+        require(result.trackId == trackId)
+        synchronized(sessionLock) {
+            sameSession(gen)
+            if (descriptors.size >= 32) descriptors.remove(descriptors.keys.first())
+            descriptors[key] = android.os.SystemClock.elapsedRealtime() to result
+        }
+        result
+    }
     val user: CoreUser? get() = session.user
 
-    /** URL del core con cada segmento codificado (los ids `amazon:B…` llevan «:» y se envían completos). */
+    /** URL del core con cada segmento codificado (los ids `amazon:B…` llevan «:» y se envían completos).
+     *  La fuente/módulo la decide el servidor (`defaultSource`): el cliente nunca envía `source=`. */
     fun url(vararg segments: String, query: Map<String, String> = emptyMap()): HttpUrl =
         base.toHttpUrl().newBuilder().apply {
             // Rutas fijas con «/»; los ids van codificados del todo (también «:» → %3A)
             segments.forEach { seg -> if (seg.contains('/')) addPathSegments(seg) else addEncodedPathSegment(URLEncoder.encode(seg, "UTF-8").replace("+", "%20")) }
-            if (source.isNotEmpty() && segments.size==1 && segments[0] in listOf("catalog/featured","catalog/daily","catalog/discovery","catalog/search","catalog/tracks","catalog/artists","catalog/albums","catalog/playlists"))
-                addQueryParameter("source", source)
             query.forEach { (k, v) -> addQueryParameter(k, v) }
         }.build()
 
     /** URL del audio progresivo (fMP4 ya descifrado por el servidor). [next] precalienta hasta 5 pistas de la cola.
-     *  `layout=2` trae el índice `sidx` tras el init: ExoPlayer salta directamente al fragmento, sin recorrer el archivo. */
-    fun audioUrl(id: String, quality: String, spatial: Boolean, next: List<String> = emptyList()): String =
-        url("audio", id, query = buildMap {
-            if (!session.access.transcode || standalone && quality == "original") {
-                put("quality","original"); put("format","original")
+     *  `layout=2` trae el índice `sidx` tras el init: ExoPlayer salta directamente al fragmento, sin recorrer el archivo.
+     *  Con `quality=original` y sin conversión se pide `format=original` (el fichero tal cual). */
+    fun audioUrl(id: String, quality: String, spatial: Boolean, next: List<String> = emptyList()): String {
+        val u = url("audio", id, query = buildMap {
+            if (!session.access.transcode) {
+                put("quality", "original"); put("format", "original")
+            } else if (standalone && quality == "original") {
+                // Original sin transcode; si se pide espacial se pasa como opción de presentación (los módulos que lo soportan lo entregan).
+                put("quality", "original"); put("format", "original")
+                if (spatial) put("spatial", "1")
             } else {
                 put("quality", quality); put("layout", AUDIO_LAYOUT)
+                if (spatial) put("spatial", "1")
+                if (!standalone && next.isNotEmpty()) put("next", next.take(5).joinToString(","))
             }
-            if (!standalone) {
-                put("spatial", if (spatial) "1" else "0")
-                if (next.isNotEmpty()) put("next",next.take(5).joinToString(","))
-            }
-        }).let { uri ->
-            val media=session.profile.media.toHttpUrl()
-            uri.newBuilder().host(media.host).port(media.port).build().toString()
-        }
+        })
+        return u.newBuilder().host(session.profile.media.toHttpUrl().host).port(session.profile.media.toHttpUrl().port).build().toString()
+    }
 
     private suspend fun call(req: Request): String = withContext(Dispatchers.IO) {
         client.newCall(req).execute().use { r ->
@@ -224,10 +281,11 @@ class Api(private val ctx: Context) {
         if (u.encodedPath == "/api/v1/catalog/daily" || u.encodedPath.startsWith("/api/v1/catalog/playlists/")) {
             val raw = catalogCache.get(k, ttl, force) { sameSession(gen); get(u).also { sameSession(gen); parse(it) } }
             sameSession(gen)
-            return parse(raw)
+            return withContext(Dispatchers.Default) { parse(raw) }.also { sameSession(gen) }
         }
         if (!force) cache[k]?.let { if (System.currentTimeMillis() - it.first < ttl) return it.second as T }
-        return parse(get(u)).also {
+        val raw = get(u)
+        return withContext(Dispatchers.Default) { parse(raw) }.also {
             synchronized(sessionLock) { sameSession(gen); cache[k] = System.currentTimeMillis() to (it as Any) }
         }
     }
@@ -235,10 +293,13 @@ class Api(private val ctx: Context) {
     private val motionCache = java.util.concurrent.ConcurrentHashMap<String, Motion>()
     /** Loop animado de la carátula de la pista (el de su álbum). El servidor responde `200 {}` si no hay; null = sin loop. */
     suspend fun trackMotion(id: String): Motion? {
-        if (standalone) return null
         motionCache[id]?.let { return it.takeUnless { m -> m.isEmpty } }
         val gen = generation
-        val m = runCatching { json.decodeFromString<Motion>(get(url("catalog/tracks", id, "motion"))) }.getOrNull() ?: return null   // un fallo de red no se cachea
+        val m = try {
+            val raw = get(url("catalog/tracks", id, "motion"))
+            withContext(Dispatchers.Default) { json.decodeFromString<Motion>(raw) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { return null }   // un fallo de red no se cachea
         sameSession(gen)
         motionCache[id] = m
         return m.takeUnless { it.isEmpty }
@@ -383,11 +444,58 @@ class Api(private val ctx: Context) {
 
     // ── DJ Lua: petición en texto libre (con o sin canción de referencia) y tandas de continuación ──
 
-    /** Lua se puede usar: `enabled` en la cuenta y proveedor de IA disponible. */
-    suspend fun luaAvailable(): Boolean = if (!personalizationAvailable) false else try {
-        val r = json.decodeFromString<Personalization>(get(url("personalization")))
-        r.enabled && r.provider?.available == true
-    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+    /** Botón/petición de Lua: servicio alojado con personalización o servidor Rust con `djLua`. */
+    val luaEnabled get() = personalizationAvailable || session.profile.djLua == true
+
+    /** Lua se puede usar: `enabled` en la cuenta y proveedor de IA disponible (alojado) o DJ habilitado en el nodo. */
+    suspend fun luaAvailable(): Boolean {
+        if (personalizationAvailable) return try {
+            val r = json.decodeFromString<Personalization>(get(url("personalization")))
+            r.enabled && r.provider?.available == true
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+        if (session.profile.djLua == true) return try { djSettings().enabled } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+        return false
+    }
+
+    // ── DJ Lua del servidor Rust 1.14: el modelo devuelve búsquedas y el cliente elige las pistas del catálogo ──
+
+    /** `GET /dj`: ajustes del DJ Lua del nodo (`enabled`, `profile`, modelo y proveedor). No expone credenciales. */
+    suspend fun djSettings(): DJSettings = try { json.decodeFromString(get(url("dj"))) } catch (e: Exception) { throw djError(e) }
+
+    /** `POST /dj` con `{profile, prompt}` (máx. 200 caracteres): hasta 5 búsquedas que resolver en el catálogo autorizado. */
+    suspend fun djSuggestions(profile: String, prompt: String): List<String> = try {
+        json.decodeFromString<DJReply>(send("POST", url("dj"), JSONObject().put("profile", profile).put("prompt", prompt.take(200)).toString())).queries
+    } catch (e: Exception) { throw djError(e) }
+
+    /** Traduce los códigos del DJ a mensajes que se puedan enseñar al usuario. */
+    private fun djError(error: Exception): Exception {
+        val text = error.message ?: return error
+        val message = when {
+            text.contains("DJ_DISABLED") -> "DJ Lua no está activado en este servidor."
+            text.contains("DJ_CHANGED") -> "El administrador ha cambiado el modelo de DJ Lua. Inténtalo de nuevo."
+            text.contains("DJ_BUSY") -> "Lua está ocupado ahora mismo. Espera un momento."
+            text.contains("DJ_UNAVAILABLE") -> "El proveedor de IA de este servidor no está disponible."
+            text.contains("DJ_INVALID_RESPONSE") -> "Lua devolvió una respuesta no válida. Inténtalo de nuevo."
+            text.contains("SOURCE_NOT_FOUND") -> "No tienes acceso a ninguna fuente de música en este servidor."
+            else -> return error
+        }
+        return Exception("$message")
+    }
+
+    // ── Historial de escucha del nodo (servidor Rust: lo registra el servidor al reproducir) ──
+
+    /** `GET /library/listening?period=week|month|year|all|YYYY` */
+    suspend fun listening(period: String = "all"): ListeningSummary =
+        json.decodeFromString(get(url("library/listening", query = mapOf("period" to period))))
+    /** `PUT /library/listening`: activar/desactivar el registro y si se comparte el resumen con el propietario. */
+    suspend fun setListening(enabled: Boolean, shareOwner: Boolean) {
+        send("PUT", url("library/listening"), JSONObject().put("enabled", enabled).put("shareOwner", enabled && shareOwner).toString())
+    }
+    /** `DELETE /library/listening`: borrar el historial sin cambiar la preferencia. */
+    suspend fun clearListening() { send("DELETE", url("library/listening")) }
+
+    /** Descubrimiento del nodo (`GET /library/discovery`): mezclas diaria y semanal, radar, novedades y tendencias. */
+    suspend fun libraryDiscovery(force: Boolean = false) = cached(url("library/discovery"), 600_000, force) { json.decodeFromString<LibraryDiscovery>(it) }
 
     /** Estado completo de la personalización (ajustes → «Música para ti»). */
     suspend fun personalization(): Personalization = json.decodeFromString<Personalization>(get(url("personalization")))

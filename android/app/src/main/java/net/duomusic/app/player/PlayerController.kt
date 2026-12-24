@@ -68,6 +68,7 @@ class PlayerController(ctx: Context) {
         override fun onRepeatModeChanged(mode: Int) { repeat = mode; savePlayback() }
         override fun onTimelineChanged(t: androidx.media3.common.Timeline, reason: Int) { queueVersion++; savePlayback() }
         override fun onPlayerError(e: androidx.media3.common.PlaybackException) {
+            if (e.timestampMs == PlaybackSources.retryTimestamp) return // El servicio ya reintenta en progresivo.
             val causes = generateSequence<Throwable>(e) { it.cause }.mapNotNull { it.message?.take(140) }.distinct().joinToString(" ← ")
             handleError(e, "${e.errorCodeName}: $causes")
         }
@@ -132,6 +133,7 @@ class PlayerController(ctx: Context) {
     }
 
     val position: Long get() = controller?.currentPosition ?: 0
+    val bufferedMs: Long get() = controller?.let { it.bufferedPosition - it.currentPosition } ?: 0L
     val duration: Long get() = controller?.duration?.takeIf { it > 0 } ?: 0
 
     fun play(tracks: List<Track>, index: Int, origin: PlayOrigin? = null) {
@@ -207,6 +209,13 @@ class PlayerController(ctx: Context) {
             catch (e: Exception) { if (api.generation == gen) lastError = e.message ?: "No se pudo preparar la radio" }
             finally { RadioState.preparing = false }
         }
+    }
+
+    /** Reproduce una selección local de DJ Lua (servidor Rust): la cola es la del mezclador, sin continuación en servidor. */
+    fun playMix(mix: net.duomusic.app.data.LuaMix, index: Int = 0) {
+        if (mix.tracks.isEmpty()) return
+        PlaybackLog.log("usuario: reproducir selección de Lua «${mix.title}» (${mix.tracks.size} pistas) desde la ${index + 1}ª")
+        play(mix.tracks, index, PlayOrigin.lua(mix.id, mix.title))
     }
 
     /** Reproduce una selección de DJ Lua y deja el contexto para que Autoplay pida las tandas siguientes (/dj/next). */

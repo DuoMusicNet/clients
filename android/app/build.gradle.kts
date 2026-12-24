@@ -13,8 +13,8 @@ android {
         manifestPlaceholders["appDisplayName"] = "DuoMusic"
         minSdk = 26
         targetSdk = 35
-        versionCode = 82
-        versionName = "1.73"
+        versionCode = 91
+        versionName = "2.0.1"
     }
     buildTypes {
         debug {

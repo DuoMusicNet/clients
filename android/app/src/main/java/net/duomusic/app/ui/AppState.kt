@@ -26,6 +26,9 @@ sealed interface Screen {
     data object Settings : Screen
     data class Community(val artist: String = "") : Screen
     data object Downloads : Screen
+    data object Listening : Screen                      // historial de escucha del nodo (servidor Rust)
+    data class LuaMixScreen(val id: String) : Screen   // selección local de DJ Lua (servidor Rust)
+    data class TopSongs(val title: String, val subtitle: String = "", val tracks: List<Track> = emptyList(), val cover: String = "") : Screen
 }
 
 enum class Tab { Home, Novedades, Search, Library }
@@ -33,7 +36,17 @@ enum class Tab { Home, Novedades, Search, Library }
 class AppState(val player: PlayerController) {
     val api = DuoApp.instance.api
     val downloads get() = DuoApp.instance.downloads
-    var downloadQuality by mutableStateOf("original")
+    private val prefs = DuoApp.instance.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+    /** Calidad para las nuevas descargas (y para las pendientes si cambia). Se recuerda entre aperturas. */
+    var downloadQuality by mutableStateOf(prefs.getString("downloadQuality", "original") ?: "original")
+        @JvmName("setStoredDownloadQuality") private set
+    fun setDownloadQuality(q: String) {
+        if (downloadQuality == q) return
+        downloadQuality = q
+        prefs.edit().putString("downloadQuality", q).apply()
+        val normalized = downloads.normalizedQuality(q)
+        copies.changeQuality(normalized)
+    }
     private var downloadable by mutableStateOf<Set<String>?>(null)
     fun applyDownloadSources(sources: Sources) { downloadable = sources.downloadable }
     fun canDownload(track: Track): Boolean = downloads.allowed &&
@@ -46,6 +59,30 @@ class AppState(val player: PlayerController) {
             else -> "$count canciones en cola"
         }
     }
+    /** Descarga una playlist entera (las permitidas) sin diálogo: la añade a las sincronizadas. */
+    fun downloadPlaylist(id: String, title: String, tracks: List<Track>, cover: String? = null) {
+        if (!downloads.allowed) return
+        if (tracks.none(::canDownload)) { message = "Esta playlist no tiene canciones descargables en este servidor"; return }
+        copies.pin(id, title, downloadQuality, tracks.filter(::canDownload), cover)
+        message = copies.status
+    }
+    fun togglePlaylistDownload(id: String, title: String, cover: String?) {
+        if (isPlaylistDownloaded(id)) return stopDownloadingPlaylist(id)
+        val gen = api.generation
+        scope.launch {
+            try {
+                val p = copies.detail(id, title, library)
+                if (gen == api.generation && !isPlaylistDownloaded(id))
+                    downloadPlaylist(id, p.title.ifBlank { title }, p.tracks, p.coverUrl.ifBlank { cover })
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                if (gen == api.generation) message = if (e is net.duomusic.app.data.AuthException)
+                    "La sesión ha caducado" else "No se pudo cargar la playlist"
+            }
+        }
+    }
+    fun isPlaylistDownloaded(id: String) = copies.lists.any { it.id == id }
+    fun stopDownloadingPlaylist(id: String) { copies.stop(id); message = copies.status }
     private val lib = DuoApp.instance.library
     var tab by mutableStateOf(Tab.Home)
     var nowPlaying by mutableStateOf(false)          // abierto o abriéndose
@@ -222,8 +259,6 @@ class AppState(val player: PlayerController) {
     private var refreshing: kotlinx.coroutines.Job? = null
 
     /** Tras confirmar la sesión: espejo local de la cuenta al instante y luego el servidor. */
-    var source by mutableStateOf(api.source)
-        private set
     var changedSources by mutableStateOf<Sources?>(null)
         private set
     private var inventoryJob: kotlinx.coroutines.Job? = null
@@ -239,26 +274,23 @@ class AppState(val player: PlayerController) {
             val revision = result.revision ?: return@launch
             api.applyInventory(revision)
             applyDownloadSources(result)
-            if (source.isNotEmpty() && source !in result.items) selectSource("")
             clearRemoteCache()
             changedSources = result
         }
     }
-    fun selectSource(id: String) {
-        if (source == id) return
-        api.source = id
-        source = id
-        clearRemoteCache()
-    }
 
     fun startSession() {
         if (api.user == null) return
+        downloadQuality = prefs.getString("downloadQuality", "original") ?: "original"
         downloads.bind()
         copies.bind()
+        val gen = api.generation
+        scope.launch {
+            downloads.awaitRestored()
+            if (gen == api.generation) copies.changeQuality(downloadQuality)
+        }
         downloadable = null
-        downloadQuality = "original"
         changedSources = null
-        source = api.source
         player.restoreSaved()
         clearRemoteCache()
         library = lib.mirror(api.profileKey) ?: LibraryDoc()
@@ -277,7 +309,7 @@ class AppState(val player: PlayerController) {
         refreshing?.cancel(); resolving?.cancel()
         clearRemoteCache(); searchQuery = ""
         library = LibraryDoc(); history = emptyList(); importOffer = false
-        resolved.clear(); stacks.values.forEach { it.clear() }; artistChoices = emptyList(); tab = Tab.Home
+        resolved.clear(); net.duomusic.app.data.LuaMixes.clear(); stacks.values.forEach { it.clear() }; artistChoices = emptyList(); tab = Tab.Home
         nowPlaying = false; scope.launch { np.snapTo(1f) }
         player.stop()
     }

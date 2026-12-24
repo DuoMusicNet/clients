@@ -6,6 +6,24 @@ import kotlinx.serialization.Serializable
 @Serializable data class ArtistRef(val id: String = "", val name: String = "")
 
 @Serializable
+data class PlaybackDescriptor(
+    val trackId: String = "", val kind: String = "progressive", val audioUrl: String = "",
+    val delivery: String = "", val format: String = "", val drm: String? = null,
+    val keys: Map<String, String> = emptyMap(), val manifest: String? = null,
+    val info: PlaybackInfo = PlaybackInfo(),
+) {
+    override fun toString() = "PlaybackDescriptor(trackId=$trackId, kind=$kind)"
+}
+
+@Serializable
+data class PlaybackInfo(
+    val codec: String? = null, val sourceCodec: String? = null, val bitrate: Int? = null,
+    val sampleRate: Int? = null, val duration: Double? = null, val provider: String? = null,
+    val seekable: Boolean? = null, val replayGainDb: Double? = null, val replayPeak: Double? = null,
+    val spatial: kotlinx.serialization.json.JsonPrimitive? = null,
+)
+
+@Serializable
 data class Track(
     val id: String = "",
     val title: String = "",
@@ -69,6 +87,7 @@ data class Featured(
     val artists: Shelf<ArtistInfo> = Shelf(),
     val followed: Shelf<Album>? = null,
     val pools: Shelf<PlaylistInfo>? = null,   // «Diario Amazon»: solo cuando la recolección diaria tiene datos
+    val playlists: Shelf<PlaylistInfo>? = null,   // playlists editoriales de la portada del servidor
 )
 
 @Serializable data class FollowedEntry(val id: String = "", val name: String = "", val imageUrl: String = "", val addedAt: Long = 0)
@@ -160,3 +179,36 @@ data class Motion(
 /** Estado de la personalización para la cuenta: `enabled` y si el proveedor de IA está disponible. */
 @Serializable data class Personalization(val enabled: Boolean = false, val retentionDays: Int = 90, val provider: AiProvider? = null)
 @Serializable data class AiProvider(val available: Boolean? = null)
+
+// ── Servidor Rust 1.14: DJ Lua, descubrimiento e historial ──
+
+/** `GET /dj`: ajustes del DJ Lua del nodo. `profile` identifica la configuración del modelo y se envía al pedir sugerencias. */
+@Serializable data class DJSettings(val enabled: Boolean = false, val model: String = "", val profile: String = "", val provider: String = "", val local: Boolean = false)
+/** `POST /dj` con `{profile, prompt}`: hasta 5 búsquedas que el cliente resuelve en su catálogo autorizado. */
+@Serializable data class DJReply(val queries: List<String> = emptyList())
+
+@Serializable data class MusicFacet(val name: String = "", val count: Int = 0)
+@Serializable data class DiscoveryTrend(val track: Track = Track(), val listeners: Int = 0)
+/** `GET /library/discovery`: mezclas diaria/semanal, radar de artistas, novedades y tendencias calculadas en el nodo. */
+@Serializable data class LibraryDiscovery(
+    val daily: List<Track> = emptyList(), val weekly: List<Track> = emptyList(), val recent: List<Track> = emptyList(), val radar: List<Track> = emptyList(),
+    val personalized: Boolean = false, val trends: List<DiscoveryTrend> = emptyList(),
+    val genres: List<MusicFacet> = emptyList(), val moods: List<MusicFacet> = emptyList(), val decades: List<MusicFacet> = emptyList(),
+)
+@Serializable data class ListeningTotals(val plays: Int = 0, val tracks: Int = 0, val artists: Int = 0, val playedMs: Long = 0)
+/** Fila de `top`/`recent` de `GET /library/listening`: la pista puede faltar si ya no está en las fuentes accesibles. */
+@Serializable data class ListeningRank(val id: String = "", val count: Int = 0, val last: Double = 0.0, val playedMs: Double = 0.0, val track: Track? = null)
+@Serializable data class ListeningArtist(val artist: String = "", val plays: Int = 0, val playedMs: Long = 0)
+@Serializable data class ListeningAlbum(val album: String = "", val artist: String = "", val plays: Int = 0, val playedMs: Long = 0)
+@Serializable data class ListeningDay(val date: String = "", val plays: Int = 0, val playedMs: Long = 0)
+@Serializable data class ListeningYear(val year: String = "")
+/** `GET /library/listening?period=week|month|year|all|YYYY` (el servidor registra las escuchas al reproducir). */
+@Serializable data class ListeningSummary(
+    val enabled: Boolean = false, val shareOwner: Boolean = false, val period: String = "all",
+    val totals: ListeningTotals = ListeningTotals(), val recent: List<ListeningRank> = emptyList(), val top: List<ListeningRank> = emptyList(),
+    val artists: List<ListeningArtist> = emptyList(), val albums: List<ListeningAlbum> = emptyList(), val days: List<ListeningDay> = emptyList(),
+    val years: List<ListeningYear> = emptyList(),
+)
+
+/** Selección local de DJ Lua (servidor Rust): pistas resueltas en el catálogo a partir de las búsquedas del modelo. */
+@Serializable data class LuaMix(val id: String, val prompt: String, val title: String, val queries: List<String> = emptyList(), val tracks: List<Track> = emptyList())

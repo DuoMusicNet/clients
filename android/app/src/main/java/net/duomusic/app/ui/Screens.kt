@@ -9,6 +9,10 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -39,7 +43,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import net.duomusic.app.data.*
 import net.duomusic.app.player.PlayOrigin
-import java.util.Calendar
 
 private val lastResults = java.util.concurrent.ConcurrentHashMap<Any, Any>()
 private fun songCount(n: Int) = if (n == 1) "1 canción" else "$n canciones"
@@ -56,10 +59,9 @@ private data class AccountResult(val owner: String?, val generation: Int, val ke
 fun <T> Remote(key: Any?, app: AppState, onAuth: () -> Unit, load: suspend (force: Boolean) -> T, content: @Composable (T) -> Unit) {
     val owner = app.api.user?.id
     val gen = app.api.generation
-    val source = app.source
     val revision = app.changedSources?.revision
-    val cacheKey = AccountResult(owner, gen, Triple(source, revision, key))
-    fun current() = app.api.generation == gen && app.api.user?.id == owner && app.source == source &&
+    val cacheKey = AccountResult(owner, gen, revision to key)
+    fun current() = app.api.generation == gen && app.api.user?.id == owner &&
         app.changedSources?.revision == revision
     fun save(v: T) {
         if (lastResults.size >= 128) lastResults.clear()
@@ -101,28 +103,47 @@ fun NovedadesScreen(app: AppState, onAuth: () -> Unit) {
     Remote("novedades", app, onAuth, { f -> app.api.daily(f) }) { d ->
         val shelves = d.shelves.filter { it.items.isNotEmpty() }
         Box(Modifier.fillMaxSize().duoBackdrop()) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-                item {
-                    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 16.dp)) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 16.dp, bottom = 16.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("Novedades", style = MaterialTheme.typography.headlineLarge)
                                 d.generatedAt?.let { Text(actualizadoHace(it), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                             }
-                            if (app.api.personalizationAvailable) FilledTonalIconButton({ app.push(Screen.DjLua) }) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
+                            if (app.api.luaEnabled) FilledTonalIconButton({ app.push(Screen.DjLua) }) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
                         }
                     }
                 }
-                if (shelves.isEmpty()) item {
-                    Text("No hay listas ahora mismo.", Modifier.padding(20.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (shelves.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("No hay listas ahora mismo.", Modifier.padding(top = 2.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 shelves.forEach { s ->
-                    item(key = "s" + s.title) {
-                        Shelf(s.title) { PlaylistRow(s.items, app) }
+                    item(key = "s:${s.title}", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(s.title, Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleLarge)
+                    }
+                    items(s.items, key = { "p:${s.title}:${it.id.ifEmpty { it.title }}" }) { p ->
+                        PlaylistGridCard(p, app)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlaylistGridCard(p: PlaylistInfo, app: AppState) {
+    Column(Modifier.fillMaxWidth().clickable { app.push(Screen.Playlist(p.id, p.title)) }) {
+        Cover(p.coverUrl, p.id, Modifier.fillMaxWidth().aspectRatio(1f), radius = 20.dp, px = 500)
+        Spacer(Modifier.height(10.dp))
+        ExplicitText(p.title, style = MaterialTheme.typography.titleSmall, maxLines = 2)
+        Text(p.countText(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -137,8 +158,49 @@ private fun actualizadoHace(iso: String): String {
     }
 }
 
+private data class HomeData(val featured: Featured, val pools: List<Shelf<PlaylistInfo>>)
+
+private fun <T> homeShelves(rows: List<Shelf<T>>, id: (T) -> String): List<Shelf<T>> {
+    val shown = linkedMapOf<String, Shelf<T>>()
+    val ids = mutableSetOf<String>()
+    for (row in rows) {
+        val key = row.title.trim().lowercase()
+        val previous = shown[key]
+        val items = row.items.filter { id(it).isBlank() || id(it) !in ids }
+        if (items.isEmpty()) continue
+        shown[key] = previous?.copy(items = previous.items + items) ?: row
+        ids.addAll(items.map(id))
+    }
+    return shown.values.toList()
+}
+
+private data class DiscoveryMix(val title: String, val detail: String, val tracks: List<Track>)
+
+/** Mezclas del servidor nuevo (`/library/discovery`): diaria, semanal, radar, novedades y tendencias. */
+private fun discoveryMixes(d: LibraryDiscovery?): List<DiscoveryMix> {
+    if (d == null) return emptyList()
+    val out = ArrayList<DiscoveryMix>()
+    if (d.daily.isNotEmpty()) out.add(DiscoveryMix("Mix diario", "Según tu historial y gustos", d.daily))
+    if (d.weekly.isNotEmpty()) out.add(DiscoveryMix("Mix semanal", "Una mezcla para toda la semana", d.weekly))
+    if (d.radar.isNotEmpty()) out.add(DiscoveryMix("Radar de artistas", "Novedades de artistas que sigues", d.radar))
+    if (d.recent.isNotEmpty()) out.add(DiscoveryMix("Recién añadido", "Lo último de tu biblioteca", d.recent))
+    val trends = d.trends.map { it.track }
+    if (trends.isNotEmpty()) out.add(DiscoveryMix("Tendencias", "Lo más escuchado en este servidor", trends))
+    return out
+}
+
 @Composable
-fun HomeScreen(app: AppState, onAuth: () -> Unit) {    // Playlists editoriales de Amazon: el diario completo si responde; si no, el estante `pools` de la portada
+fun HomeScreen(app: AppState, onAuth: () -> Unit) {    // portada: mezclas del nodo o «Para ti» alojado, diario y estantes de la portada
+    val account = AccountResult(app.api.user?.id, app.api.generation, app.changedSources?.revision to "home")
+    var discovery by remember(account) { mutableStateOf<LibraryDiscovery?>(null) }
+    var refresh by remember(account) { mutableIntStateOf(0) }
+    suspend fun loadDiscovery(force: Boolean) {
+        if (app.api.session.profile.discovery != true) return
+        try { discovery = app.api.libraryDiscovery(force) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: AuthException) { throw e }
+        catch (_: Exception) { /* Mantén las mezclas anteriores si falla la actualización. */ }
+    }
     Remote("home", app, onAuth, { f -> coroutineScope {
         val featured = async {
             try { Result.success(app.api.featured(f)) }
@@ -155,30 +217,39 @@ fun HomeScreen(app: AppState, onAuth: () -> Unit) {    // Playlists editoriales 
         val personalized = if (!app.api.personalizationAvailable) emptyList() else try { app.api.personalDaily().playlists.filter { it.status == "ready" }.map { PlaylistInfo(id = it.id, title = it.title, trackCount = it.trackCount, coverUrl = it.coverUrl) } }
             catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() }
         val pools = (if (personalized.isNotEmpty()) listOf(net.duomusic.app.data.Shelf(title = "Para ti", items = personalized)) else emptyList()) + daily.await().filter { it.items.isNotEmpty() }
-        val feat = featured.await().getOrElse { if (pools.isNotEmpty()) Featured() else throw it }
-        Pair(feat, pools.ifEmpty { listOfNotNull(feat.pools?.takeIf { it.items.isNotEmpty() }) })
+        val result = featured.await()
+        // Solo espera las mezclas si son la única alternativa a mostrar un error.
+        if (result.isFailure && pools.isEmpty()) loadDiscovery(f)
+        else if (f) refresh++
+        val feat = result.getOrElse { if (pools.isNotEmpty() || discovery != null) Featured() else throw it }
+        val rows = listOfNotNull(feat.playlists?.let { it.copy(title = it.title.ifBlank { "Playlists" }) }) +
+            pools.ifEmpty { listOfNotNull(feat.pools) }.map { it.copy(title = it.title.ifBlank { "Listas diarias" }) }
+        HomeData(feat, homeShelves(rows) { it.id })
     }
-    }) { (f, pools) ->
-        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val hello = when { h < 6 -> "Buenas noches"; h < 13 -> "Buenos días"; h < 21 -> "Buenas tardes"; else -> "Buenas noches" }
+    }) { d ->
+        val f = d.featured
+        val pools = d.pools
+        LaunchedEffect(account, refresh) {
+            withFrameNanos { }
+            try { loadDiscovery(refresh > 0) }
+            catch (_: AuthException) { onAuth() }
+        }
+        val mixes = discoveryMixes(discovery)
         Box(Modifier.fillMaxSize().duoBackdrop()) {
         LazyColumn(Modifier.fillMaxSize(), app.homeList, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
                 Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 16.dp, top = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(hello, style = MaterialTheme.typography.headlineLarge)
-                            Text("¿Qué quieres escuchar hoy?", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("DuoMusic", Modifier.weight(1f), style = MaterialTheme.typography.headlineLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (net.duomusic.app.player.JamOutput.available) {
+                            FilledTonalIconButton({ net.duomusic.app.player.JamOutput.visible = true }, Modifier.padding(end = 10.dp)) {
+                                Icon(Icons.Filled.Group, contentDescription = if (net.duomusic.app.player.JamOutput.room == null) "Jam · Escuchar con amigos" else "Abrir Jam")
+                            }
                         }
-                        if (app.api.personalizationAvailable) FilledTonalIconButton({ app.push(Screen.DjLua) }, Modifier.padding(end = 10.dp)) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
+                        if (app.api.luaEnabled) FilledTonalIconButton({ app.push(Screen.DjLua) }, Modifier.padding(end = 10.dp)) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
                         FilledTonalIconButton({ app.push(Screen.Settings) }) { Icon(Icons.Outlined.Settings, "Ajustes") }
                     }
-                    if(net.duomusic.app.player.JamOutput.available) {
-                        FilledTonalButton({net.duomusic.app.player.JamOutput.visible=true}) {
-                            Text(if(net.duomusic.app.player.JamOutput.room==null)"Jam · Escuchar con amigos" else "Abrir Jam")
-                        }
-                    }
-                    SourcePicker(app, showServer = true)
                     // Atajo al buscador: el campo abre la pestaña de búsqueda
                     Surface({ app.stack.clear(); app.tab = Tab.Search }, Modifier.fillMaxWidth().padding(top = 16.dp).height(52.dp), shape = androidx.compose.foundation.shape.CircleShape,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -189,8 +260,20 @@ fun HomeScreen(app: AppState, onAuth: () -> Unit) {    // Playlists editoriales 
                     }
                 }
             }
-            f.followed?.takeIf { it.items.isNotEmpty() }?.let { fo -> item { Shelf(fo.title.ifEmpty { "Novedades de tus artistas" }) { AlbumRow(fo.items, app) } } }
-            if (f.albums.items.isNotEmpty()) item { Shelf(f.albums.title.ifEmpty { "Álbumes" }) { AlbumRow(f.albums.items, app) } }
+            if (mixes.isNotEmpty()) item {
+                Shelf(if (pools.any { it.title.trim().equals("Para ti", true) }) "Tus mezclas" else "Para ti") {
+                    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        items(mixes, key = { it.title }) { m -> Card(m.title, "${songCount(m.tracks.size)} · ${m.detail}", m.tracks.firstOrNull()?.coverUrl, m.title) {
+                            app.push(Screen.TopSongs(m.title, m.detail, m.tracks, m.tracks.firstOrNull()?.coverUrl.orEmpty()))
+                        } }
+                    }
+                }
+            }
+            val albums = listOfNotNull(
+                f.followed?.let { it.copy(title = it.title.ifBlank { "Novedades de tus artistas" }) },
+                f.albums.copy(title = f.albums.title.ifBlank { "Álbumes" })
+            )
+            homeShelves(albums) { it.id }.forEach { s -> item { Shelf(s.title) { AlbumRow(s.items, app) } } }
             if (f.artists.items.isNotEmpty()) item { Shelf(f.artists.title.ifEmpty { "Artistas" }) { ArtistRow(f.artists.items, app) } }
             pools.forEach { s -> item { Shelf(s.title.ifEmpty { "Listas diarias" }) { PlaylistRow(s.items, app) } } }
         }
@@ -208,7 +291,7 @@ fun SearchScreen(app: AppState, onAuth: () -> Unit) {
     Column(Modifier.fillMaxSize().duoBackdrop().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Buscar", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
-            if (app.api.personalizationAvailable) FilledTonalIconButton({ app.push(Screen.DjLua) }) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
+            if (app.api.luaEnabled) FilledTonalIconButton({ app.push(Screen.DjLua) }) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
         }
         TextField(q, { q = it }, Modifier.fillMaxWidth().padding(16.dp, 12.dp, 16.dp, 4.dp), singleLine = true,
             colors = TextFieldDefaults.colors(focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh, unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -336,22 +419,30 @@ fun LibraryScreen(app: AppState) {
     Column(Modifier.fillMaxSize().duoBackdrop().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Tu biblioteca", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
-            if (app.api.personalizationAvailable) FilledTonalIconButton({ app.push(Screen.DjLua) }, Modifier.padding(end = 8.dp)) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
+            if (app.api.luaEnabled) FilledTonalIconButton({ app.push(Screen.DjLua) }, Modifier.padding(end = 8.dp)) { Icon(Icons.Filled.AutoAwesome, "DJ Lua") }
             FilledTonalIconButton({ creating = true }) { Icon(Icons.Filled.Add, "Nueva playlist") }
         }
         LazyColumn(Modifier.fillMaxSize(), app.libraryList) {
             if (app.api.session.profile.online) item {
                 LibRow("Comunidad", "Amigos, artistas y playlists", null, "community") { app.push(Screen.Community()) }
             }
-            if (app.downloads.allowed) item { DownloadsRow(app) }
+            if (app.downloads.allowed) item {
+                val items by app.downloads.entries.collectAsState()
+                val count = items.values.count { it.state == net.duomusic.app.data.CopyState.Ready }
+                LibRow("Descargas", if (count == 1) "1 canción guardada" else "$count canciones guardadas", null, "downloads") { app.push(Screen.Downloads) }
+            }
             item { LibRow("Canciones que te gustan", "Playlist · ${songCount(app.liked.size)}", app.liked.firstOrNull()?.coverUrl, "liked") { app.push(Screen.Local("liked")) } }
             if (followed.isNotEmpty()) item { Shelf("Artistas que sigues") { ArtistRow(followed.map { ArtistInfo(it.id, it.name, it.imageUrl) }, app) } }
-            items(app.playlists, key = { it.id }) { p -> LibRow(p.name, "Playlist · ${songCount(p.trackCount)}", p.coverUrl, p.id) { app.push(Screen.Local(p.id)) } }
+            items(app.playlists, key = { it.id }) { p ->
+                LibRow(p.name, "Playlist · ${songCount(p.trackCount)}", p.coverUrl, p.id,
+                    trailing = { PlaylistDownload(app, p.id, p.name, p.coverUrl) }) { app.push(Screen.Local(p.id)) }
+            }
             items(app.library.savedAlbums, key = { "a" + it.id }) { a ->
                 LibRow(a.title, "Álbum guardado" + a.artist.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(), a.coverUrl, a.id) { app.push(Screen.Album(a.id)) }
             }
-            items(app.library.savedPlaylists, key = { "s" + it.id }) { p ->
-                LibRow(p.title, if (p.available) "Playlist guardada · ${songCount(p.trackCount)}" else "Playlist guardada · no disponible ahora", p.coverUrl, p.id) { app.push(Screen.Playlist(p.id, p.title)) }
+            items(app.library.savedPlaylists.filter { it.available }, key = { "s" + it.id }) { p ->
+                LibRow(p.title, "Playlist guardada · ${songCount(p.trackCount)}", p.coverUrl, p.id,
+                    trailing = { PlaylistDownload(app, p.id, p.title, p.coverUrl) }) { app.push(Screen.Playlist(p.id, p.title)) }
             }
         }
     }
@@ -359,14 +450,32 @@ fun LibraryScreen(app: AppState) {
 }
 
 @Composable
-private fun LibRow(title: String, sub: String, url: String?, seed: String, onClick: () -> Unit) =
+private fun PlaylistDownload(app: AppState, id: String, title: String, cover: String) {
+    if (!app.downloads.allowed) return
+    val pinned = app.isPlaylistDownloaded(id)
+    IconButton({ app.togglePlaylistDownload(id, title, cover) }) {
+        Icon(if (pinned) Icons.Filled.CloudDone else Icons.Filled.Download,
+            if (pinned) "Dejar de sincronizar" else "Descargar")
+    }
+}
+
+@Composable
+private fun LibRow(title: String, sub: String, url: String?, seed: String, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) =
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
         .clickable(onClick = onClick).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (seed == "liked") Box(Modifier.size(56.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(androidx.compose.ui.graphics.Color(0xFF7C3AED), androidx.compose.ui.graphics.Color(0xFFB49CFF)))), Alignment.Center) {
-            Icon(Icons.Filled.Favorite, null, tint = androidx.compose.ui.graphics.Color.White)
-        } else Cover(url, seed, Modifier.size(56.dp), radius = 14.dp, px = 300)
+        when (seed) {
+            "liked" -> Box(Modifier.size(56.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(androidx.compose.ui.graphics.Color(0xFF7C3AED), androidx.compose.ui.graphics.Color(0xFFB49CFF)))), Alignment.Center) {
+                Icon(Icons.Filled.Favorite, null, tint = androidx.compose.ui.graphics.Color.White)
+            }
+            "community", "downloads" -> Box(Modifier.size(56.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer), Alignment.Center) {
+                Icon(if (seed == "community") Icons.Filled.Group else Icons.Filled.Download, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            else -> Cover(url, seed, Modifier.size(56.dp), radius = 14.dp, px = 300)
+        }
         Spacer(Modifier.width(14.dp))
-        Column { ExplicitText(title, style = MaterialTheme.typography.bodyLarge); Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Column(Modifier.weight(1f)) { ExplicitText(title, style = MaterialTheme.typography.bodyLarge); Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        trailing?.invoke()
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
 /** Pantalla de detalle genérica: álbum, artista, playlist o playlist local. */
@@ -381,7 +490,7 @@ fun DetailScreen(screen: Screen, app: AppState, onAuth: () -> Unit) {
     when (screen) {
         is Screen.Album -> Scaffoldish { Remote(screen, app, onAuth, { f -> app.api.album(screen.id, f) }) { a ->
             val tracks = a.playable()
-            TrackList(app, tracks, afterActions = {
+            TrackList(app, tracks, albumMenu = true, afterActions = {
                 SaveButton(app.isAlbumSaved(a.id), "Guardar álbum", "Guardado") { app.toggleSavedAlbum(a) }
             }, header = { Hero("Álbum", a.title, listOf(if (a.year > 0) a.year.toString() else "", songCount(tracks.size)).filter { it.isNotEmpty() }.joinToString(" · "), a.coverUrlHi.ifEmpty { a.coverUrl }, a.id, motion = a.motion,
                 link = a.artist, onLink = { app.openArtist(a.artistId, a.artist, tracks.firstOrNull()) }) },
@@ -412,17 +521,16 @@ fun DetailScreen(screen: Screen, app: AppState, onAuth: () -> Unit) {
             // Solo se anuncia la ampliación cuando el sondeo la confirma (`queued`); así no parpadea al reentrar
             val expanding = p.id.startsWith("ai:") && grown?.second == "queued"
             val saved = app.isSaved(screen.id)
-            TrackList(app, tracks, header = {
+            TrackList(app, tracks, syncPlaylist = true, header = {
                 Hero("Playlist", p.title.ifEmpty { screen.title }, tracksMeta(tracks), p.coverUrl.ifEmpty { p.tracks.firstOrNull()?.coverUrl }, p.id)
                 if (expanding) Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
                     Text("Añadiendo más canciones…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }, afterActions = {
-                Box(Modifier.fillMaxWidth().padding(top = 12.dp), Alignment.Center) {
-                    val cover = p.coverUrl.ifEmpty { p.tracks.firstOrNull()?.coverUrl.orEmpty() }
-                    SaveButton(saved, "Guardar playlist", "Guardada") { app.toggleSaved(screen.id, p.title.ifEmpty { screen.title }, cover, tracks.size) }
-                }
+                val cover = p.coverUrl.ifEmpty { tracks.firstOrNull()?.coverUrl.orEmpty() }
+                SaveButton(saved, "Guardar playlist", "Guardada") { app.toggleSaved(screen.id, p.title.ifEmpty { screen.title }, cover, tracks.size) }
+                KeepPlaylist(app, p.id, p.title.ifEmpty { screen.title }, tracks, cover)
             }, origin = PlayOrigin.playlist(p.id, p.title.ifEmpty { screen.title }))
         } }
         is Screen.Artist -> Scaffoldish(scrim = true) { Remote(screen, app, onAuth, { f -> app.api.artist(screen.id, f) }) { d ->
@@ -433,7 +541,6 @@ fun DetailScreen(screen: Screen, app: AppState, onAuth: () -> Unit) {
             TrackList(app, if (tab == 0) d.tracks else emptyList(), showActions = false, header = {
                 ArtistHero(d.artist.name, when (albums.size) { 0 -> ""; 1 -> "1 álbum"; else -> "${albums.size} álbumes" }, d.artist.imageUrl, following,
                     { app.setFollow(screen.id, !following, d.artist.name, d.artist.imageUrl) }, { if (d.tracks.isNotEmpty()) app.player.play(d.tracks, 0, PlayOrigin.artist(screen.id, d.artist.name)) }, d.artist.bannerUrl)
-                if (app.api.session.profile.online) TextButton({ app.push(Screen.Community(d.artist.name)) }, Modifier.padding(horizontal = 12.dp)) { Text("Abrir perfil de comunidad") }
                 if (albums.isNotEmpty()) TextTabs(listOf("Música", "Álbumes"), tab) { tab = it }
                 if (tab == 0) {
                     albums.firstOrNull()?.let { a -> LatestRelease(a) { app.push(Screen.Album(a.id)) } }
@@ -445,6 +552,7 @@ fun DetailScreen(screen: Screen, app: AppState, onAuth: () -> Unit) {
                         TextButton({ app.push(Screen.ArtistAll(screen.id)) }, Modifier.padding(horizontal = 8.dp)) { Text("Ver todas las canciones") }
                         SinglesSection(app, d.singles, origin = PlayOrigin.artist(screen.id, d.artist.name))
                         if (pls.isNotEmpty()) Shelf("Playlists del artista") { PlaylistRow(pls, app) }
+                        if (app.api.session.profile.online) TextButton({ app.push(Screen.Community(d.artist.name)) }, Modifier.padding(horizontal = 8.dp)) { Text("Abrir perfil de comunidad") }
                     } else albums.forEach { a -> AlbumListRow(a) { app.push(Screen.Album(a.id)) } }
                 }, origin = PlayOrigin.artist(screen.id, d.artist.name))
         } }
@@ -462,13 +570,25 @@ fun DetailScreen(screen: Screen, app: AppState, onAuth: () -> Unit) {
         Screen.Settings -> {}
         is Screen.Community -> CommunityScreen(app, screen.artist)
         Screen.Downloads -> DownloadsScreen(app)
+        Screen.Listening -> ListeningScreen(app, onAuth)
         is Screen.DjLua -> DjLuaScreen(app, onAuth)
+        is Screen.LuaMixScreen -> Scaffoldish {
+            val mix = LuaMixes.get(screen.id)
+            if (mix == null) Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("Esta selección ya no está disponible.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else TrackList(app, mix.tracks, header = {
+                Hero("DJ Lua", mix.title, songCount(mix.tracks.size), mix.tracks.firstOrNull()?.coverUrl, mix.id)
+            }, origin = PlayOrigin.lua(mix.id, mix.title))
+        }
+        is Screen.TopSongs -> Scaffoldish { TrackList(app, screen.tracks, header = {
+            Hero("Para ti", screen.title, screen.subtitle.ifEmpty { songCount(screen.tracks.size) }, screen.cover.ifEmpty { screen.tracks.firstOrNull()?.coverUrl }, screen.title)
+        }) }
         is Screen.Local -> Scaffoldish {
             if (screen.id == "liked") {
                 val tracks = app.liked
                 TrackList(app, tracks, removeFrom = screen.id, header = {
                     Hero("Playlist", "Canciones que te gustan", songCount(tracks.size), tracks.firstOrNull()?.coverUrl, screen.id)
-                }, afterActions={ KeepPlaylist(app,"liked","Canciones que te gustan",tracks) }, origin = PlayOrigin.liked())
+                }, afterActions={ KeepPlaylist(app,"liked","Canciones que te gustan",tracks,tracks.firstOrNull()?.coverUrl) }, origin = PlayOrigin.liked())
             } else {
                 // Playlist propia: el índice no trae pistas, se pide su detalle (y otra vez tras cada cambio)
                 val row = app.playlists.find { it.id == screen.id }
@@ -481,7 +601,7 @@ fun DetailScreen(screen: Screen, app: AppState, onAuth: () -> Unit) {
                     TrackList(app, tracks, removeFrom = screen.id, header = {
                         Hero("Playlist", name, tracksMeta(tracks), row?.coverUrl?.ifEmpty { null } ?: tracks.firstOrNull()?.coverUrl, screen.id)
                     }, afterActions = {
-                        KeepPlaylist(app,pl.id,name,tracks)
+                        KeepPlaylist(app,pl.id,name,tracks,row?.coverUrl?.ifEmpty { null } ?: tracks.firstOrNull()?.coverUrl)
                         if (tracks.size > 1) Box(Modifier.fillMaxWidth().padding(top = 8.dp), Alignment.Center) {
                             TextButton({ ordering = true }) { Icon(Icons.Filled.SwapVert, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Ordenar canciones") }
                         }
@@ -502,7 +622,7 @@ fun DetailScreen(screen: Screen, app: AppState, onAuth: () -> Unit) {
 private fun TrackList(
     app: AppState, tracks: List<Track>, header: @Composable () -> Unit, numbered: Boolean = false,
     showCover: Boolean = true, removeFrom: String? = null, footer: @Composable () -> Unit = {}, showActions: Boolean = true, afterActions: @Composable () -> Unit = {},
-    origin: PlayOrigin? = null,
+    origin: PlayOrigin? = null, albumMenu: Boolean = false, syncPlaylist: Boolean = removeFrom != null,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item { header() }
@@ -510,7 +630,8 @@ private fun TrackList(
             if (showActions && tracks.isNotEmpty()) PlayActions(
                 { app.player.play(tracks, 0, origin) },
                 { app.player.playShuffled(tracks, origin) },
-                if (tracks.any(app::canDownload)) ({ app.download(tracks) }) else null
+                if (!syncPlaylist && tracks.any(app::canDownload)) ({ app.download(tracks) }) else null,
+                albumMenu = albumMenu
             )
             afterActions()
             Spacer(Modifier.height(8.dp))
@@ -705,6 +826,13 @@ private fun DjLuaScreen(app: AppState, onAuth: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            LuaFeed.seed?.let { s ->
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    InputChip(selected = true, onClick = { LuaFeed.seed = null },
+                        label = { Text("Con «${s.title}» como referencia", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        trailingIcon = { Icon(Icons.Filled.Close, "Quitar referencia", Modifier.size(16.dp)) })
+                }
+            }
             LazyColumn(Modifier.weight(1f), list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (LuaFeed.msgs.isEmpty()) item {
@@ -740,45 +868,58 @@ private fun DjLuaScreen(app: AppState, onAuth: () -> Unit) {
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send(LuaFeed.draft) }),
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
                 Spacer(Modifier.width(10.dp))
-                FilledIconButton({ send(LuaFeed.draft) }, Modifier.size(52.dp), enabled = LuaFeed.draft.isNotBlank() && !LuaFeed.working) {
+                FilledIconButton({ send(LuaFeed.draft) }, Modifier.size(52.dp), enabled = (LuaFeed.draft.isNotBlank() || LuaFeed.seed != null) && !LuaFeed.working) {
                     Icon(Icons.Filled.Send, "Enviar") }
             }
         }
     }
 }
 
-/** La respuesta de Lua en el hilo: tarjeta con la selección, acciones y ampliación en curso. */
+/** La respuesta de Lua en el hilo: tarjeta con la selección (colección alojada o mezcla local del servidor Rust). */
 @Composable
 private fun LuaCard(app: AppState, m: LuaMsg.Reply) {
-    // Mientras el servidor amplía la selección, sondea su estado y actualiza la tarjeta (el estado vive en el mensaje)
-    val sel = m.sel
+    // Colección alojada (ai:…): mientras el servidor la amplía se sondea su estado y se actualiza la tarjeta
     LaunchedEffect(m.id) {
+        val s = m.sel ?: return@LaunchedEffect
         var ticks = 0
-        while (m.sel.nextStatus == "queued" && ticks < 150) {
+        while (m.sel?.nextStatus == "queued" && ticks < 150) {
             kotlinx.coroutines.delay(2000)
-            try { m.sel = app.api.djStatus(m.sel.id) }
+            try { m.sel = app.api.djStatus(s.id) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (_: Exception) { /* reintenta en el siguiente tick */ }
             ticks++
         }
     }
+    val sel = m.sel
+    val mix = m.mix
+    val title = if (mix != null) mix.title else sel?.title.orEmpty().ifEmpty { "Selección de Lua" }
+    val cover = if (mix != null) mix.tracks.firstOrNull()?.coverUrl.orEmpty() else sel?.coverUrl.orEmpty()
+    val seed = if (mix != null) mix.id else sel?.id.orEmpty()
+    val trackCover = if (mix != null) mix.tracks.firstOrNull()?.coverUrl.orEmpty() else sel?.tracks?.firstOrNull()?.coverUrl.orEmpty()
+    val count = if (mix != null) mix.tracks.size else (if ((sel?.trackCount ?: 0) > 0) sel!!.trackCount else sel?.tracks?.size ?: 0)
     Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Cover(sel.coverUrl.ifEmpty { sel.tracks.firstOrNull()?.coverUrl }, sel.id, Modifier.size(56.dp), radius = 12.dp)
+                Cover(cover.ifEmpty { trackCover }, seed, Modifier.size(56.dp), radius = 12.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(sel.title.ifEmpty { "Selección de Lua" }, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(songCount(if (sel.trackCount > 0) sel.trackCount else sel.tracks.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(songCount(count), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (sel.nextStatus == "queued") Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+            if (mix != null && mix.queries.isNotEmpty()) Text(mix.queries.joinToString(" · "), Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (sel?.nextStatus == "queued") Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
                 Text("Añadiendo más canciones…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilledTonalButton({ app.player.playDj(sel) }, Modifier.weight(1f)) { Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Reproducir") }
-                OutlinedButton({ app.push(Screen.Playlist(sel.id, sel.title)) }, Modifier.weight(1f)) { Text("Ver detalle") }
+                FilledTonalButton({
+                    if (mix != null) app.player.playMix(mix) else sel?.let { app.player.playDj(it) }
+                }, Modifier.weight(1f)) { Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Reproducir") }
+                OutlinedButton({
+                    if (mix != null) app.push(Screen.LuaMixScreen(mix.id)) else sel?.let { app.push(Screen.Playlist(it.id, it.title)) }
+                }, Modifier.weight(1f)) { Text("Ver detalle") }
             }
         }
     }
@@ -788,8 +929,9 @@ private fun LuaCard(app: AppState, m: LuaMsg.Reply) {
 sealed class LuaMsg(val id: Int = LuaFeed.nextId()) {
     class User(text: String) : LuaMsg() { val text = text }
     class Pending : LuaMsg()
-    /** La selección es estado del mensaje: así la tarjeta recuerda al reentrar que la ampliación ya terminó. */
-    class Reply(sel: AiCollection) : LuaMsg() { var sel by mutableStateOf(sel) }
+    /** La selección es estado del mensaje: así la tarjeta recuerda al reentrar que la ampliación ya terminó.
+     *  `sel` = colección alojada (ai:…); `mix` = selección local del servidor Rust. */
+    class Reply(sel: AiCollection?, mix: LuaMix? = null) : LuaMsg() { var sel by mutableStateOf(sel); var mix by mutableStateOf(mix) }
     class Error(text: String) : LuaMsg() { val text = text }
 }
 
@@ -798,30 +940,72 @@ object LuaFeed {
     fun nextId() = ++seq
     var working by mutableStateOf(false)
     var draft by mutableStateOf("")
+    /** Canción de referencia opcional (menú «Pedir a DJ Lua»): se añade al texto de la petición. */
+    var seed by mutableStateOf<Track?>(null)
     val msgs = mutableStateListOf<LuaMsg>()
     val suggestions = listOf("Novedades de mi estilo favorito", "Algo tranquilo para estudiar", "Fiesta de los 2000", "Para una tarde lluviosa")
     private val scope = kotlinx.coroutines.MainScope()
 
     fun send(app: AppState, onAuth: () -> Unit, raw: String) {
         val msg = raw.trim()
-        if (msg.isEmpty() || working) return
-        draft = ""; msgs.add(LuaMsg.User(msg)); msgs.add(LuaMsg.Pending())
+        if ((msg.isEmpty() && seed == null) || working) return
+        draft = ""; val ref = seed; seed = null
+        msgs.add(LuaMsg.User(msg.ifEmpty { "Algo parecido a esta canción" })); msgs.add(LuaMsg.Pending())
         working = true
-        // Que Lua no repita lo que ya está en la cola
-        val exclude = listOfNotNull(app.player.current?.id) + app.player.upcoming().map { it.second.id }
         val gen = app.api.generation
         scope.launch {
             try {
-                val sel = app.api.askLua(msg, exclude = exclude)
-                if (app.api.generation != gen) return@launch
-                msgs.add(LuaMsg.Reply(sel))
-                // Suena en cuanto la primera tanda está lista, sin dar a nada (como el DJ de Spotify)
-                if (app.player.current == null || sel.tracks.firstOrNull()?.id != app.player.current?.id) app.player.playDj(sel)
+                if (app.api.session.profile.djLua == true && !app.api.personalizationAvailable) {
+                    val mix = serverMix(app, msg, ref)
+                    if (app.api.generation != gen) return@launch
+                    LuaMixes.put(mix)
+                    msgs.add(LuaMsg.Reply(null, mix))
+                    // Suena en cuanto la mezcla está lista, sin dar a nada (como el DJ de Spotify)
+                    if (app.player.current == null || mix.tracks.firstOrNull()?.id != app.player.current?.id) app.player.playMix(mix)
+                } else {
+                    // Que Lua no repita lo que ya está en la cola
+                    val exclude = listOfNotNull(app.player.current?.id) + app.player.upcoming().map { it.second.id }
+                    val sel = app.api.askLua(msg, seed = ref, exclude = exclude)
+                    if (app.api.generation != gen) return@launch
+                    msgs.add(LuaMsg.Reply(sel))
+                    if (app.player.current == null || sel.tracks.firstOrNull()?.id != app.player.current?.id) app.player.playDj(sel)
+                }
             } catch (e: AuthException) { onAuth() }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { msgs.add(LuaMsg.Error(e.message ?: "Lua no pudo preparar la selección.")) }
             msgs.removeAll { it is LuaMsg.Pending }
             working = false
         }
+    }
+
+    /** Servidor Rust (`djLua`): el modelo devuelve búsquedas y cada una se resuelve en el catálogo autorizado. */
+    private suspend fun serverMix(app: AppState, raw: String, seed: Track?): LuaMix {
+        val settings = app.api.djSettings()
+        if (!settings.enabled || settings.profile.isEmpty()) throw Exception("DJ Lua no está activado en este servidor.")
+        val prompt = LuaMixBuilder.prompt(raw, seed)
+        if (prompt.isEmpty()) throw Exception("Escribe qué quieres escuchar")
+        val queries = app.api.djSuggestions(settings.profile, prompt)
+        val lists = ArrayList<List<Track>>()
+        for (q in queries) lists.add(tracksForQuery(app, q))
+        val tracks = LuaMixBuilder.interleave(lists)
+        if (tracks.isEmpty()) throw Exception("Lua no encontró canciones para esa petición.")
+        return LuaMix(id = java.util.UUID.randomUUID().toString().lowercase(), prompt = prompt, title = LuaMixBuilder.title(prompt), queries = queries, tracks = tracks)
+    }
+
+    /** Busca una sugerencia en todas las fuentes autorizadas. Si no hay pistas pero sí un artista o álbum, usa sus canciones. */
+    private suspend fun tracksForQuery(app: AppState, query: String): List<Track> {
+        val r = try { app.api.search(query) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return emptyList() }
+        if (r.tracks.isNotEmpty()) return r.tracks.take(8)
+        r.artists.firstOrNull { it.id.isNotEmpty() }?.let { a ->
+            val t = try { app.api.artistTracks(a.id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { emptyList() }
+            if (t.isNotEmpty()) return t.take(8)
+        }
+        r.albums.firstOrNull { it.id.isNotEmpty() }?.let { al ->
+            val d = try { app.api.album(al.id) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+            if (d != null && d.tracks.isNotEmpty()) return d.tracks.map {
+                it.copy(album = it.album.ifEmpty { d.title }, albumId = it.albumId.ifEmpty { d.id }, coverUrl = it.coverUrl.ifEmpty { d.coverUrl }, coverUrlHi = it.coverUrlHi.ifEmpty { d.coverUrlHi })
+            }.let { ts -> ts.map { it.withMotion(d.motion) } }.take(8)
+        }
+        return emptyList()
     }
 }

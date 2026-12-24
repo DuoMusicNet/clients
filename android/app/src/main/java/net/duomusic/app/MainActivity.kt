@@ -307,8 +307,6 @@ fun SettingsScreen(app: AppState, onLogout: () -> Unit) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
             SectionTitle(app.api.session.profile.name)
-            Text(app.api.server, style = MaterialTheme.typography.bodyMedium)
-            SourcePicker(app)
             ServerSwitcher(app)
             HorizontalDivider(Modifier.padding(vertical = 20.dp))
             SectionTitle("Audio")
@@ -317,7 +315,7 @@ fun SettingsScreen(app: AppState, onLogout: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 QualityPicker("Calidad con datos móviles", qMobile) { qMobile = it; app.api.qualityMobile = it }
             }
-            if (!app.api.standalone) {
+            run {
                 // 5 toques seguidos sobre esta fila activan/desactivan el modo forzado (opción secreta, sin pistas visuales)
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp)
                     .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null) {
@@ -343,6 +341,8 @@ fun SettingsScreen(app: AppState, onLogout: () -> Unit) {
                     }
                     Switch(sp && supported, { sp = it; app.api.spatial = it }, enabled = supported)
                 }
+            }
+            if (!app.api.standalone) {
                 var autoplay by remember { mutableStateOf(app.api.autoplay) }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -351,13 +351,20 @@ fun SettingsScreen(app: AppState, onLogout: () -> Unit) {
                     }
                     Switch(autoplay, { autoplay = it; app.api.autoplay = it })
                 }
+            }
+            run {
                 var anim by remember { mutableStateOf(app.api.animatedCovers) }
                 Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Carátulas animadas", style = MaterialTheme.typography.bodyLarge)
-                        Text("Vídeo en bucle en el reproductor cuando el álbum lo tiene. No se muestra con datos móviles ni con el ahorro de batería.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Vídeo en bucle en el reproductor cuando el álbum lo tiene. Se desactiva con el ahorro de batería.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Switch(anim, { anim = it; app.api.animatedCovers = it })
+                }
+                var cellular by remember { mutableStateOf(app.api.motionOnCellular) }
+                Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("Carátulas animadas con datos móviles", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Switch(cellular, { cellular = it; app.api.motionOnCellular = it })
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -408,6 +415,12 @@ fun SettingsScreen(app: AppState, onLogout: () -> Unit) {
 
                 HorizontalDivider(Modifier.padding(vertical = 20.dp))
             }
+            if (app.api.session.profile.listeningHistory == true) {
+                HorizontalDivider(Modifier.padding(vertical = 20.dp))
+                SectionTitle("Historial de escucha")
+                OutlinedButton({ app.push(Screen.Listening) }, Modifier.fillMaxWidth()) { Text("Ver historial y privacidad") }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 20.dp))
             SectionTitle("Aplicación")
             Text("Versión instalada: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.bodyMedium)
             SectionTitle("Diagnóstico")

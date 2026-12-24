@@ -13,13 +13,16 @@ class DuoApp : Application(), coil.ImageLoaderFactory {
         net.duomusic.app.data.PlaylistCopies(this,api,downloads,
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob()+kotlinx.coroutines.Dispatchers.Main.immediate))
     }
-    /** Restricted artwork gets a scoped session only for the server artwork endpoint. */
+    /** Revalida el origen en cada salto, también para los pósteres privados. */
     override fun newImageLoader(): coil.ImageLoader = coil.ImageLoader.Builder(this)
         .okHttpClient {
             okhttp3.OkHttpClient.Builder().addNetworkInterceptor { chain ->
                 val request=chain.request()
-                val credential=if (api.session.profile.privateArtwork &&
-                    request.url.encodedPath.startsWith("/api/v1/catalog/artwork/")) api.session.authorization(request.url) else null
+                val profile = api.session.profile
+                val path = request.url.encodedPath
+                val restricted = if (path.startsWith("/api/v1/catalog/artwork/")) profile.privateArtwork
+                    else profile.standalone && path.startsWith("/api/v1/")
+                val credential = if (restricted) api.session.authorization(request.url) else null
                 val builder=request.newBuilder().removeHeader("Authorization")
                 if (credential!=null) builder.header("Authorization","Bearer $credential")
                 chain.proceed(builder.build())

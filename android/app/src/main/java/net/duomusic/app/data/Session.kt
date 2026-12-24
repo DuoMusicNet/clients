@@ -20,6 +20,8 @@ class SessionStore(ctx: Context) {
     val accountOrigin get() = directory.getString("origin", null).orEmpty()
     private val initialOrigin = ""
     val lastServer get() = directory.getString("direct", initialOrigin) ?: initialOrigin
+    /** Último servidor de la cuenta abierto con la cuenta general (se recupera al volver a entrar). */
+    val lastDirectoryServer get() = directory.getString("server", "").orEmpty()
     @Volatile var profile: ServerProfile = ServerProfile(); private set
     @Volatile var access: Access = Access(); private set
     @Volatile var token: String? = null; private set
@@ -66,6 +68,7 @@ class SessionStore(ctx: Context) {
         val encrypted=encrypt(t)
         beforeCommit()
         if (!target.online) directory.edit().putString("direct",target.origin).apply()
+        else if (target.serverId.isNotEmpty()) directory.edit().putString("server", target.serverId).apply()
         profile=target; access=reply.access
         updatePlayback(reply.playbackMode, reply.playbackResume)
         token = t; user = reply.user; expiresAt = reply.session.expiresAt

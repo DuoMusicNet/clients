@@ -24,6 +24,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -40,6 +41,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import net.duomusic.app.R
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.drawBehind
@@ -50,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import net.duomusic.app.data.LyricLine
 import net.duomusic.app.data.LyricWord
 import net.duomusic.app.data.Lyrics
@@ -106,7 +113,12 @@ fun NowPlayingScreen(app: AppState) {
     }
     val t = p.current
     // Precalienta los ids del artista/álbum en cuanto suena: abrir su ficha será inmediato (como iOS)
-    LaunchedEffect(t?.id, t?.artistId) { t?.let { app.prefetchIds(it) } }
+    LaunchedEffect(t?.id, t?.artistId) {
+        if (t != null) {
+            withTimeoutOrNull(10_000) { while (!p.isPlaying) delay(250) }
+            app.prefetchIds(t)
+        }
+    }
     var tab by remember { mutableStateOf(NpTab.Cover) }
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(0L) }
@@ -117,20 +129,39 @@ fun NowPlayingScreen(app: AppState) {
     var lyricsDone by remember(t?.id) { mutableStateOf(false) }
     LaunchedEffect(t?.id, app.nowPlaying) {
         if (t != null && app.nowPlaying && !lyricsDone) {
+            withTimeoutOrNull(10_000) { while (!p.isPlaying && tab != NpTab.Lyrics) delay(250) }
             lyrics = try { app.api.lyrics(t, (p.duration.takeIf { it > 0 } ?: (t.duration * 1000).toLong()) / 1000) } catch (e: Exception) { null }
             lyricsDone = true
         }
     }
     // Carátula animada (loop HLS): solo si el ajuste, la red y el ahorro de batería lo permiten
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    // El bucle es del álbum: entre pistas del mismo álbum se conserva (el vídeo no se vacía ni se vuelve a cargar)
+    // Reutiliza los datos del álbum, pero cada pista espera a tener colchón de audio.
     val motionKey = t?.let { it.albumId.ifEmpty { it.id } }
-    var motion by remember(motionKey) { mutableStateOf<net.duomusic.app.data.Motion?>(null) }
+    var motionReady by remember(t?.id) { mutableStateOf(false) }
+    LaunchedEffect(t?.id) {
+        if (t == null) return@LaunchedEffect
+        withTimeoutOrNull(10_000) {
+            while (!p.isPlaying || p.bufferedMs < 10_000L) delay(250)
+        }
+        motionReady = true
+    }
+    val allowed = motionReady && motionAllowed(ctx)
+    var albumMotion by remember(motionKey) { mutableStateOf<net.duomusic.app.data.Motion?>(null) }
+    var trackMotion by remember(t?.id) { mutableStateOf<net.duomusic.app.data.Motion?>(null) }
+    val embedded = if (allowed) t?.motion?.takeUnless { it.isEmpty } else null
+    val motion = if (allowed) embedded ?: albumMotion ?: trackMotion else null
     // Loop: el que trae la pista → el de su álbum (ficha en caché de disco) → /tracks/{id}/motion, que no encuentra todos
-    LaunchedEffect(motionKey) {
-        if (t != null && motionAllowed(ctx)) motion = t.motion
-            ?: t.albumId.takeIf { it.isNotEmpty() }?.let { runCatching { app.api.album(it).motion }.getOrNull() }
-            ?: app.api.trackMotion(t.id)
+    LaunchedEffect(motionKey, t?.id, allowed, embedded) {
+        if (t != null && allowed && embedded == null && albumMotion == null) {
+            albumMotion = t.albumId.takeIf { it.isNotEmpty() }
+                ?.let {
+                    try { app.api.album(it).motion }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                }?.takeUnless { it.isEmpty }
+            if (albumMotion == null) trackMotion = app.api.trackMotion(t.id)
+        }
     }
     LaunchedEffect(t?.id) { while (true) { if (app.np.value < 1f) { pos = p.position; dur = p.duration; info = t?.let { net.duomusic.app.player.Playback.info[it.id] } }; delay(300) } }
 
@@ -224,6 +255,7 @@ fun NowPlayingScreen(app: AppState) {
                     "album" -> Screen.Album(o.id)
                     "artist" -> Screen.Artist(o.id)
                     "playlist", "ai" -> Screen.Playlist(o.id, o.title)
+                    "lua" -> Screen.LuaMixScreen(o.id)
                     "local", "liked" -> Screen.Local(o.id)
                     else -> null
                 }
@@ -263,6 +295,7 @@ fun NowPlayingScreen(app: AppState) {
                 IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Más", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 DuoMenu(menu, { menu = false }) {
                     if (app.api.personalizationAvailable) DuoMenuItem("Crear radio de esta canción", Icons.Filled.Radio) { menu = false; app.player.startRadio(t); app.message = "Preparando radio…" }
+                    if (app.api.session.profile.djLua == true) DuoMenuItem("Pídeselo a DJ Lua", Icons.Filled.AutoAwesome) { menu = false; LuaFeed.seed = t; app.push(Screen.DjLua) }
                     if (artists.size > 1) artists.forEach { a ->
                         DuoMenuItem("Ir a ${a.name}", Icons.Filled.Person) { menu = false; app.openArtist(a.id, a.name, t) }
                     } else DuoMenuItem("Ir al artista", Icons.Filled.Person) { menu = false; app.openArtist(t.mainArtistId, t.artist, t) }
@@ -306,14 +339,14 @@ fun NowPlayingScreen(app: AppState) {
         BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
             val atmos = info?.atmos == true
             // Hueco del logo siempre reservado: la carátula no cambia de tamaño al pasar de una pista con Atmos a otra sin él
-            val side = minOf(maxWidth, maxHeight - 25.dp).coerceAtLeast(0.dp)
+            val side = minOf(maxWidth, maxHeight - 34.dp).coerceAtLeast(0.dp)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val sq = motion?.takeIf { it.square.isNotEmpty() && !(it.tall.isNotEmpty() && canvasCapable) }   // con lienzo, el cuadrado no se usa
                 if (sq != null) MotionVideo(sq.square, sq.squarePoster.ifEmpty { sq.tallPoster }.ifEmpty { null }, app.nowPlaying, Modifier.size(side).clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)))
                 else Cover(t?.coverUrlHi?.ifEmpty { null } ?: t?.coverUrl, t?.id ?: "", Modifier.size(side), radius = 12.dp, px = if (t?.coverUrlHi.isNullOrEmpty()) 0 else 1400)
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
                 val logoAlpha by animateFloatAsState(if (atmos) 1f else 0f, tween(300), label = "dolby")
-                SpatialLabel(Modifier.height(13.dp).graphicsLayer { alpha = logoAlpha })
+                SpatialLabel(Modifier.height(12.dp).graphicsLayer { alpha = logoAlpha })
             }
         }
     }
@@ -439,7 +472,7 @@ fun NowPlayingScreen(app: AppState) {
                             LyricsView(lyrics, lyricsDone, pos, { p.position }) { ms -> p.seekTo(ms) }
                         }
                     }
-                    TitleRow(); Seek(); Transport()
+                    TitleRow(); Seek(logoInline = coverGone); Transport()
                 }
 
                 // Tablet / pantalla grande en horizontal: carátula y controles a la izquierda, letra o cola a la derecha
@@ -466,7 +499,7 @@ fun NowPlayingScreen(app: AppState) {
                         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Center) {
                             TitleRow()
                             if (sidePane) Box(Modifier.weight(1f).fillMaxWidth()) { Pane(effTab) } else Spacer(Modifier.height(4.dp))
-                            Seek(logoInline = true); Transport()
+                            Seek(logoInline = coverGone); Transport()
                         }
                     }
                 }
@@ -741,11 +774,22 @@ private fun QualityBadges(i: net.duomusic.app.player.Playback.StreamInfo, showLo
     }
 }
 
-/** Show the format supplied by the node without bundling vendor artwork. */
 @Composable
 fun SpatialLabel(modifier: Modifier = Modifier) {
-    Text("Dolby Atmos", modifier, color = Color.White, maxLines = 1,
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 10.sp,
-            lineHeight = 12.sp))
+    val logo = painterResource(R.drawable.dolby_atmos)
+    val white = ColorFilter.tint(Color.White)
+    Box(modifier.aspectRatio(664.11f / 94.11f, matchHeightConstraintsFirst = true)) {
+        val layer = Modifier.matchParentSize()
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            Image(logo, null, layer.graphicsLayer {
+                scaleX = 1.06f; scaleY = 1.06f; alpha = .5f
+            }.blur(5.dp, BlurredEdgeTreatment.Unbounded), contentScale = ContentScale.Fit, colorFilter = white)
+        } else {
+            Image(logo, null, layer.graphicsLayer {
+                scaleX = 1.10f; scaleY = 1.10f; alpha = .22f
+            }, contentScale = ContentScale.Fit, colorFilter = white)
+        }
+        Image(logo, contentDescription = "Dolby Atmos", modifier = layer,
+            contentScale = ContentScale.Fit, colorFilter = white)
+    }
 }

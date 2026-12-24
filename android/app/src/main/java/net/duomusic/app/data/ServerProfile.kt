@@ -14,6 +14,9 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 const val HOSTED_SERVER = "https://web.duomusic.net"
+/** Servicio oficial de cuentas de DuoMusic: fijo, no se escribe en el login. */
+const val OFFICIAL_ISSUER = "https://api.duomusic.net"
+const val OFFICIAL_WEB = "https://web.duomusic.net"
 
 fun musicOrigin(input: String): String {
     val s = input.trim()
@@ -40,6 +43,10 @@ data class ServerProfile(
     val downloads: Boolean = false,
     val preferDirect: Boolean = false,
     val queueScope: String? = null,
+    /** Capacidades del servidor Rust: nil en perfiles guardados por versiones anteriores. */
+    val djLua: Boolean? = null,
+    val listeningHistory: Boolean? = null,
+    val discovery: Boolean? = null,
 ) {
     fun playbackKey(user: String, allowed: List<String>? = null): String {
         val scope = queueScope
@@ -72,7 +79,8 @@ data class ServerProfile(
     val download: Boolean = true, val sources: List<String>? = null, val cleanOnly:Boolean = false)
 @Serializable data class DirectoryServer(val serverId: String, val name: String, val origin: String,
     val role: String = "member", val online: Boolean = false, val relayed: Boolean = false,
-    val relayRequired: Boolean = false, val directOrigin: String? = null, val lanOrigin:String?=null) {
+    val relayRequired: Boolean = false, val directOrigin: String? = null, val lanOrigin:String?=null,
+    val state: String = "", val invite: String = "") {
     fun choices():List<DirectoryServer> = buildList {
         val main=directOrigin?.toHttpUrlOrNull()
         val local=lanOrigin?.toHttpUrlOrNull()
@@ -195,13 +203,58 @@ class Directory(private val session: SessionStore) {
         check(info.optInt("apiVersion") == 1) { "Versión de servidor no compatible." }
         val caps = info.optJSONObject("capabilities")
         val own = caps?.optBoolean("serverSideAudio") == true
+        fun cap(name: String): Boolean? = if (caps?.has(name) == true) caps.optBoolean(name) else null
         return ServerProfile(origin=origin, serverId=info.optString("serverId"),
             name=info.optString("serverName").ifEmpty { origin.toHttpUrl().host }, standalone=own,
             issuer=info.optJSONObject("accounts")?.optString("origin").orEmpty(),
             history=caps?.optBoolean("history", !own) ?: !own, personalization=caps?.optBoolean("personalization",!own) ?: !own,
             privateArtwork=caps?.optBoolean("privateArtwork") == true, relayed=caps?.optBoolean("relayed") == true,
             downloads=own && caps?.optBoolean("downloads") == true,
-            preferDirect=caps?.optBoolean("preferDirect") == true)
+            preferDirect=caps?.optBoolean("preferDirect") == true,
+            djLua=cap("djLua"), listeningHistory=cap("listeningHistory"), discovery=cap("discovery"))
+    }
+
+    /** Inicia sesión en el servicio oficial de cuentas con usuario y contraseña de la plataforma. */
+    suspend fun login(username: String, password: String, issuer: String = OFFICIAL_ISSUER) {
+        val origin = musicOrigin(issuer)
+        val discovery = JSONObject(call(origin,"/v1"))
+        check(discovery.optString("service") == "accounts" && discovery.optString("issuer") == origin) {
+            "Esta dirección no corresponde al servicio de cuentas."
+        }
+        val body = JSONObject().put("username", username).put("password", password).put("transport", "bearer").toString()
+            .toRequestBody("application/json".toMediaType())
+        val request = Request.Builder().url(origin + "/v1/auth/login").header("Content-Type","application/json").post(body).build()
+        val (code, raw) = withContext(Dispatchers.IO) {
+            http.newCall(request).execute().use { r -> r.code to r.body?.string().orEmpty() }
+        }
+        when (code) {
+            200, 201 -> {
+                val token = runCatching { JSONObject(raw).optJSONObject("session")?.optString("token").orEmpty() }.getOrDefault("")
+                check(token.isNotEmpty()) { "No se pudo iniciar sesión en DuoMusic." }
+                session.saveAccount(origin, token)
+            }
+            202 -> error("Esta cuenta requiere una llave de acceso. Inicia sesión desde la web de DuoMusic.")
+            401, 403 -> error("Usuario o contraseña incorrectos")
+            429 -> error(runCatching { JSONObject(raw).optString("message") }.getOrDefault("").ifEmpty { "Demasiados intentos. Espera un momento e inténtalo de nuevo." })
+            else -> error(runCatching { JSONObject(raw).optString("message") }.getOrDefault("").ifEmpty { "No se pudo iniciar sesión en DuoMusic." })
+        }
+    }
+
+    /** Servidores de la cuenta general (sin duplicar rutas del mismo servidor ni invitaciones pendientes). */
+    suspend fun memberships(): List<DirectoryServer> {
+        val issuer = session.accountOrigin
+        check(issuer.isNotEmpty()) { "Vuelve a autorizar DuoMusic." }
+        val list = servers(issuer)
+        return list.filter { it.state.isEmpty() || it.state == "active" || it.state == "accepted" }
+            .groupBy { it.serverId.ifBlank { it.origin } }
+            .values.map { choices -> choices.firstOrNull { it.directOrigin != null || it.lanOrigin != null } ?: choices.first() }
+    }
+
+    /** Servidor con el que entrar desde el login: el último usado si sigue disponible, o el primero accesible. */
+    fun preferredServer(from: List<DirectoryServer>): DirectoryServer? {
+        val saved = session.lastDirectoryServer
+        val usable = from.filter { !it.relayRequired }
+        return usable.firstOrNull { it.serverId == saved } ?: usable.firstOrNull()
     }
 
     suspend fun local(raw: String, user: String, password: String): Pair<ServerProfile,AuthReply> {

@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,9 @@ data class DownloadItem(
     val error: String = "",
     // Survives process death. Explicit pause and removal always win.
     val automatic: Boolean = false,
+    val suffix: String = "m4a",
+    val codec: String = "",
+    val bitrate: Int = 0,
 )
 
 /** Only private, app-owned paths, never names supplied by a server. */
@@ -86,9 +90,15 @@ internal class DownloadFiles(base: File, profile: String) {
 
 internal data class DownloadSession(val generation: Int)
 
-/** One bounded writer per app. Downloads are independent of the player's LRU cache. */
+/** Serial queue operations; one writer per track, up to three transfers. */
 class Downloads(private val base: File, private val api: Api, private val storage: StorageManager?) {
     private val serial = Executors.newSingleThreadExecutor()
+    private val workers = Executors.newFixedThreadPool(3)
+    private val active = mutableMapOf<String, CountDownLatch>()
+    private val calls = mutableMapOf<String, Call>()
+    // Only accessed by serial. Includes jobs still waiting for a worker.
+    private var outstanding = 0
+    private val drains = mutableListOf<CompletableDeferred<Unit>>()
     private val copies = MutableStateFlow<Map<String, DownloadItem>>(emptyMap())
     val entries = copies.asStateFlow()
     private val remaining = MutableStateFlow<Long?>(null)
@@ -97,8 +107,6 @@ class Downloads(private val base: File, private val api: Api, private val storag
     private var files: DownloadFiles? = null
     @Volatile private var restored = CompletableDeferred<Unit>().apply{complete(Unit)}
     private var epoch = 0L
-    private var call: Call? = null
-    private var currentId: String? = null
     private val pending = linkedMapOf<String, Any>()
     private val transport = api.client.newBuilder().readTimeout(5, TimeUnit.MINUTES).build()
     val allowed get() = api.user != null && api.standalone && api.session.profile.downloads && api.session.access.download
@@ -124,8 +132,15 @@ class Downloads(private val base: File, private val api: Api, private val storag
 
     suspend fun drain() {
         val barrier = CompletableDeferred<Unit>()
-        serial.execute { barrier.complete(Unit) }
+        serial.execute {
+            if (outstanding == 0) barrier.complete(Unit) else drains.add(barrier)
+        }
         barrier.await()
+    }
+
+    // After ticket invalidation no new writer can start before serial persists the change.
+    private fun awaitWriter(id: String) {
+        synchronized(this) { active[id] }?.await()
     }
 
     @Synchronized fun bind() {
@@ -143,7 +158,13 @@ class Downloads(private val base: File, private val api: Api, private val storag
                 capacity(probe=true)
                 val found = target.load()
                 synchronized(this) {
-                    if (epoch == generation) copies.value = found.filterKeys(::permitted) + copies.value
+                    if (epoch == generation) {
+                        val loaded = found.filterKeys(::permitted)
+                        // A request made during restoration must not replace an existing copy.
+                        val readyItems = loaded.filterValues { it.state == CopyState.Ready }
+                        readyItems.keys.forEach { pending.remove(it) }
+                        copies.value = loaded + copies.value + readyItems
+                    }
                 }
             }finally{ready.complete(Unit)}
         }
@@ -152,9 +173,9 @@ class Downloads(private val base: File, private val api: Api, private val storag
     @Synchronized fun detach() {
         epoch++
         pending.clear()
-        call?.cancel()
-        call = null
-        currentId = null
+        calls.values.forEach { it.cancel() }
+        val writers = active.values.toList()
+        serial.execute { writers.forEach { it.await() } }
         files = null
         profile = ""
         copies.value = emptyMap()
@@ -168,6 +189,17 @@ class Downloads(private val base: File, private val api: Api, private val storag
     }
 
     fun enqueue(tracks: List<Track>, quality: String) = enqueueBatch(tracks,quality)
+
+    fun normalizedQuality(requested: String) =
+        if (api.session.access.transcode && requested in listOf("128","192","320")) requested else "original"
+
+    @Synchronized fun changeQuality(quality: String) {
+        if (!allowed || profile != profileKey()) return
+        val q = normalizedQuality(quality)
+        val tracks = copies.value.values.filter { it.state != CopyState.Ready && it.quality != q }.map { it.track }
+        tracks.forEach { pause(it.id) }
+        if (tracks.isNotEmpty()) enqueueBatch(tracks, q)
+    }
 
     @Synchronized internal fun autoQueue(tracks: List<Track>, quality: String): Int {
         if (api.isMetered) return 0
@@ -199,7 +231,7 @@ class Downloads(private val base: File, private val api: Api, private val storag
             val old = copies.value[id]
             if (old?.state == CopyState.Ready) continue
             val requested = quality ?: old?.quality ?: "original"
-            val q = if (api.session.access.transcode && requested in listOf("128","192","320")) requested else "original"
+            val q = normalizedQuality(requested)
             val item = if (old != null && old.quality == q) old.copy(state=CopyState.Queued,error="",automatic=automatic)
                        else DownloadItem(track,q,automatic=automatic)
             val ticket = Any()
@@ -213,9 +245,37 @@ class Downloads(private val base: File, private val api: Api, private val storag
         serial.execute {
             for ((item,ticket) in jobs) {
                 val id = item.track.id
+                awaitWriter(id)
                 if (valid(id,ticket,session,generation)) runCatching { target.save(item) }
             }
-            for ((item,ticket) in jobs) download(target,item,ticket,session,generation)
+            outstanding += jobs.size
+            for ((item,ticket) in jobs) workers.execute worker@{
+                val id = item.track.id
+                val done = CountDownLatch(1)
+                try {
+                    synchronized(this) {
+                        if (!valid(id,ticket,session,generation)) return@worker
+                        active[id] = done
+                    }
+                    download(target,item,ticket,session,generation)
+                } finally {
+                    synchronized(this) {
+                        if (active[id] === done) {
+                            active.remove(id)
+                            calls.remove(id)
+                        }
+                        if (pending[id] === ticket) pending.remove(id)
+                    }
+                    done.countDown()
+                    // A worker's pause/save is queued before this completion.
+                    serial.execute {
+                        if (--outstanding == 0) {
+                            drains.forEach { it.complete(Unit) }
+                            drains.clear()
+                        }
+                    }
+                }
+            }
         }
         return additions.size
     }
@@ -226,10 +286,11 @@ class Downloads(private val base: File, private val api: Api, private val storag
             .mapValues { it.value.copy(state=CopyState.Paused,automatic=false) }
         if (paused.isEmpty()) return
         pending.clear()
-        call?.cancel()
+        calls.values.forEach { it.cancel() }
         copies.value = copies.value + paused
         serial.execute {
             val saved = paused.mapValues { (id,item) ->
+                awaitWriter(id)
                 item.copy(bytes=target.part(id).length()).also { runCatching { target.save(it) } }
             }
             synchronized(this) {
@@ -246,10 +307,11 @@ class Downloads(private val base: File, private val api: Api, private val storag
         val target = files ?: return
         val item = copies.value[id] ?: return
         if (pending.remove(id) == null) return
-        if (currentId == id) call?.cancel()
+        calls[id]?.cancel()
         val paused = item.copy(state=CopyState.Paused,automatic=interrupted && item.automatic)
         copies.value = copies.value + (id to paused)
         serial.execute {
+            awaitWriter(id)
             val saved = paused.copy(bytes=target.part(id).length())
             runCatching { target.save(saved) }
             synchronized(this) {
@@ -262,7 +324,7 @@ class Downloads(private val base: File, private val api: Api, private val storag
         val target = files ?: return
         val item = copies.value[id] ?: return
         pending.remove(id)
-        if (currentId == id) call?.cancel()
+        calls[id]?.cancel()
         copies.value = copies.value - id
         delete(target, mapOf(id to item))
     }
@@ -271,7 +333,7 @@ class Downloads(private val base: File, private val api: Api, private val storag
         val target = files ?: return
         val old = copies.value
         pending.clear()
-        call?.cancel()
+        calls.values.forEach { it.cancel() }
         copies.value = emptyMap()
         delete(target,old)
     }
@@ -280,6 +342,7 @@ class Downloads(private val base: File, private val api: Api, private val storag
         serial.execute {
             val failed = mutableMapOf<String,DownloadItem>()
             for ((id,item) in items) {
+                awaitWriter(id)
                 try { target.delete(id) } catch (_: IOException) {
                     failed[id] = item.copy(state=CopyState.Error,error="No se pudo quitar")
                 }
@@ -311,15 +374,14 @@ class Downloads(private val base: File, private val api: Api, private val storag
             var resume = offset > 0L && offset >= initial.bytes && !item.validator.isNullOrEmpty() &&
                 item.validator!!.startsWith('"') && (item.expected == 0L || offset < item.expected)
             val query = mapOf("download" to "1", "quality" to item.quality,
-                "format" to if (item.quality == "original") "original" else "mp3")
+                "format" to if (item.quality == "original") "original" else "mp4")
             val request = Request.Builder().url(api.url("audio",id,query=query))
                 .tag(DownloadSession::class.java,DownloadSession(session))
             if (resume) request.header("Range","bytes=$offset-").header("If-Range",item.validator!!)
             val transfer = transport.newCall(request.build())
             synchronized(this) {
                 if (!validNow()) return
-                call = transfer
-                currentId = id
+                calls[id] = transfer
                 copies.value = copies.value + (id to item.copy(state=CopyState.Running))
             }
             var result = transfer.execute()
@@ -329,16 +391,28 @@ class Downloads(private val base: File, private val api: Api, private val storag
                 val next = transport.newCall(request.removeHeader("Range").removeHeader("If-Range").build())
                 synchronized(this) {
                     if (!validNow()) return
-                    call = next
+                    calls[id] = next
                 }
                 result = next.execute()
             }
             result.use { response ->
-                val body = response.body ?: throw IOException()
-                val type = response.header("Content-Type").orEmpty().substringBefore(';').lowercase()
                 if (response.code == 403) throw IllegalStateException("Sin permiso de descarga")
                 if (response.code == 404) throw IllegalStateException("Pista no disponible")
-                if (response.code !in listOf(200,206) || !(type.startsWith("audio/") || type in listOf("application/ogg","video/mp4"))) throw IOException()
+                if (response.code == 422) throw IllegalStateException("Esta calidad no está disponible para esta pista")
+                if (response.code == 429 || response.code in 500..599) throw IllegalStateException("El servidor no está disponible; reinténtalo")
+                if (response.code !in listOf(200,206)) throw IOException()
+                val body = response.body ?: throw IOException()
+                val suffix = when (response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()) {
+                    "audio/mp4","video/mp4","audio/x-m4a" -> "m4a"
+                    "audio/mpeg","audio/mp3" -> "mp3"
+                    "audio/flac","audio/x-flac" -> "flac"
+                    "audio/aac","audio/aacp" -> "aac"
+                    "audio/wav","audio/x-wav","audio/wave" -> "wav"
+                    "audio/aiff","audio/x-aiff" -> "aiff"
+                    "audio/ogg","application/ogg" -> "ogg"
+                    "audio/opus" -> "opus"
+                    else -> throw IllegalStateException("Formato no compatible")
+                }
                 val validator = response.header("ETag")
                 val append = response.code == 206
                 val total = if (append) {
@@ -351,7 +425,9 @@ class Downloads(private val base: File, private val api: Api, private val storag
                     throw IllegalStateException("Espacio insuficiente")
                 }
                 FileOutputStream(part, append).use { output ->
-                    item = item.copy(state=CopyState.Running, validator=validator, expected=total, bytes=n)
+                    item = item.copy(state=CopyState.Running, validator=validator, expected=total, bytes=n,
+                        suffix=suffix, codec=response.header("X-Audio-Codec") ?: suffix,
+                        bitrate=response.header("X-Audio-Bitrate")?.toIntOrNull() ?: 0)
                     target.save(item)
                     synchronized(this) { if (validNow()) copies.value = copies.value + (id to item) }
                     val input = body.byteStream()
@@ -380,6 +456,7 @@ class Downloads(private val base: File, private val api: Api, private val storag
                     DownloadFiles.move(part,target.audio(id))
                     item = item.copy(bytes=n,expected=n,state=CopyState.Ready,validator=null,automatic=false)
                     target.save(item)
+                    pending.remove(id)
                     copies.value = copies.value + (id to item)
                 }
             }
@@ -388,14 +465,15 @@ class Downloads(private val base: File, private val api: Api, private val storag
                 val message = if (e is IllegalStateException) e.message.orEmpty() else "Descarga interrumpida"
                 val failed = item.copy(bytes=part.length(),state=CopyState.Error,error=message)
                 runCatching { target.save(failed) }
-                synchronized(this) { if (validNow()) copies.value = copies.value + (id to failed) }
+                synchronized(this) {
+                    if (validNow()) {
+                        pending.remove(id)
+                        copies.value = copies.value + (id to failed)
+                    }
+                }
             }
         } finally {
             capacity()
-            synchronized(this) {
-                if (pending[id] === ticket) pending.remove(id)
-                if (currentId == id) { call = null; currentId = null }
-            }
         }
     }
 }
